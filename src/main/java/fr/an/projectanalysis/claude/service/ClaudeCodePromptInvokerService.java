@@ -18,8 +18,6 @@ import java.io.File;
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -41,8 +39,7 @@ public class ClaudeCodePromptInvokerService {
 
     private final ObjectMapper mapper;
 
-    private final Object lock = new Object();
-    private final Map<Long, ClaudeCodePromptRunningBatch> currentClaudeCodePromptCall = new ConcurrentHashMap<>();
+    private final ClaudeCodeRunningBatchRegistry runningBatches = new ClaudeCodeRunningBatchRegistry();
 
     /** Dedicated pool for consuming a launched Claude CLI process's output and awaiting its
      * completion, so {@link #invokePrompt(String, List, boolean, String)} can return the runningBatchId
@@ -64,9 +61,7 @@ public class ClaudeCodePromptInvokerService {
 
     /** @return the currently running (not yet completed) claude CLI prompt invocations. */
     public List<ClaudeCodePromptRunningBatchDTO> getCurrentRunningBatchDTOs() {
-        synchronized (lock) {
-            return LsUtil.map(currentClaudeCodePromptCall.values(), x -> toDTO(x));
-        }
+        return LsUtil.map(runningBatches.findAll(), x -> toDTO(x));
     }
 
     /** @return all finished Claude CLI prompt invocations persisted so far, across all partition years. */
@@ -129,37 +124,60 @@ public class ClaudeCodePromptInvokerService {
         pb.redirectErrorStream(false);
         Process process = pb.start();
         long pid = process.pid();
-        long runningBatchId = newRunningBatchId();
-        ClaudeCodePromptRunningBatch resRunningBatch = new ClaudeCodePromptRunningBatch(runningBatchId, prompt, allowedTools, startTime, pid);
-        synchronized (lock) {
-            currentClaudeCodePromptCall.put(runningBatchId, resRunningBatch);
+        ClaudeCodePromptRunningBatch resRunningBatch = null;
+        boolean submitted = false;
+        try {
+            resRunningBatch = runningBatches.register(prompt, allowedTools, startTime, pid);
+            long runningBatchId = resRunningBatch.getRunningBatchId();
+            log.info("Launched Claude CLI process runningBatchId={} pid={}, prompt=\"{}\"", runningBatchId, pid, prompt);
+            changeLogService.addEvent(new ClaudeCodePromptBatchStart(startTimestamp, runningBatchId, prompt, pid));
+
+            ClaudeCodePromptRunningBatch runningBatch = resRunningBatch;
+            promptCompletionExecutor.submit(() -> awaitPromptCompletion(
+                    process, runningBatch, startTimestamp, verboseOutput));
+            submitted = true;
+        } finally {
+            if (!submitted) {
+                // nobody will consume this process
+                process.destroyForcibly();
+                if (resRunningBatch != null) {
+                    runningBatches.complete(resRunningBatch);
+                }
+            }
         }
-        log.info("Launched Claude CLI process runningBatchId={} pid={}, prompt=\"{}\"", runningBatchId, pid, prompt);
-        changeLogService.addEvent(new ClaudeCodePromptBatchStart(startTimestamp, runningBatchId, prompt, pid));
-
-        promptCompletionExecutor.submit(() -> awaitPromptCompletion(
-                process, runningBatchId, pid, prompt, startTime, startTimestamp, verboseOutput));
-
         return resRunningBatch;
     }
 
     /** Consumes the process output (until closed), waits for it to exit, then persists+logs the
      * result; run on {@link #promptCompletionExecutor} so {@code invokePrompt} does not block on it. */
-    private void awaitPromptCompletion(Process process, long runningBatchId, long pid, String prompt,
-            long startTime, LocalDateTime startTimestamp, boolean verboseOutput) {
+    private void awaitPromptCompletion(Process process, ClaudeCodePromptRunningBatch runningBatch,
+            LocalDateTime startTimestamp, boolean verboseOutput) {
+        long runningBatchId = runningBatch.getRunningBatchId();
+        long pid = runningBatch.getPid();
+        String prompt = runningBatch.getPrompt();
+        long startTime = runningBatch.getStartTime();
         try {
-            // *** The Biggy : consume all output (until closed), and wait end of process ***
-            String outputText = new String(process.getInputStream().readAllBytes());
-            int exitCode = process.waitFor();
+            // *** The Biggy : consume all outputs, and wait end of process ***
+            val result = ClaudeCodeProcessCollector.collect(process, props.getTimeout());
+            String outputText = result.stdout();
+            String errorText = result.stderr();
+            int exitCode = result.exitCode();
 
             long endTime = System.currentTimeMillis();
             LocalDateTime endTimestamp = LocalDateTime.now();
 
-            if (exitCode != 0) {
-                log.error("Claude CLI process pid={} failed with exit code {}, output: \n{}", pid, exitCode, formatOutput(outputText, verboseOutput));
+            if (result.timedOut()) {
+                errorText += "\n<killed after timeout " + props.getTimeout() + ">";
+            }
+            if (result.timedOut() || exitCode != 0) {
+                log.error("Claude CLI process pid={} failed with exit code {}, output: \n{}\nerror output: \n{}",
+                        pid, exitCode, formatOutput(outputText, verboseOutput), errorText);
                 changeLogService.addEvent(new ClaudeCodePromptBatchFailed(endTimestamp, runningBatchId, //
-                        exitCode, outputText, startTimestamp, prompt));
+                        exitCode, outputText, errorText, startTimestamp, prompt));
                 return;
+            }
+            if (!errorText.isBlank()) {
+                log.warn("Claude CLI process pid={} wrote on error output: \n{}", pid, errorText);
             }
 
             val parsedBatchResponseDTO = mapper.readValue(outputText, SourceClaudeCodePromptBatchResponseDTO.class);
@@ -169,18 +187,11 @@ public class ClaudeCodePromptInvokerService {
 
             log.info("Claude CLI process pid={} succeeded, output: {}", pid, formatOutput(outputText, verboseOutput));
             changeLogService.addEvent(new ClaudeCodePromptBatchEnd(endTimestamp, runningBatchId, batchDTO));
-        } catch (IOException | InterruptedException ex) {
-            if (ex instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
             log.error("Claude CLI process pid={} runningBatchId={} failed", pid, runningBatchId, ex);
         } finally {
-            synchronized (lock) {
-                ClaudeCodePromptRunningBatch ended = currentClaudeCodePromptCall.remove(runningBatchId);
-                if (ended != null) {
-                    ended.getCompletion().complete(null);
-                }
-            }
+            runningBatches.complete(runningBatch);
         }
     }
 
@@ -195,19 +206,6 @@ public class ClaudeCodePromptInvokerService {
             Thread.currentThread().interrupt();
             promptCompletionExecutor.shutdownNow();
         }
-    }
-
-    /** Generates a unique call id, using the current time in millis and disambiguating against
-     * ids already tracked in {@link #currentClaudeCodePromptCall} in case two calls start within
-     * the same millisecond. */
-    private long newRunningBatchId() {
-        long id = System.currentTimeMillis();
-        synchronized (lock) {
-            while (currentClaudeCodePromptCall.containsKey(id)) {
-                id++;
-            }
-        }
-        return id;
     }
 
     /** Pretty-prints {@code output} as JSON when {@code verboseOutput}, falling back to the raw text

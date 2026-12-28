@@ -2,6 +2,7 @@ package fr.an.projectanalysis.github.service;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import fr.an.projectanalysis.github.client.GitHubApiClient;
+import fr.an.projectanalysis.github.client.GitHubApiException;
 import fr.an.projectanalysis.github.client.dtos.SourceGitHubPullRequestCommitDTO;
 import fr.an.projectanalysis.github.client.dtos.SourceGitHubIssueCommentDTO;
 import fr.an.projectanalysis.github.client.dtos.SourceGitHubIssueEventDTO;
@@ -13,24 +14,23 @@ import fr.an.projectanalysis.github.rest.dtos.*;
 import lombok.extern.slf4j.Slf4j;
 import lombok.val;
 import org.springframework.stereotype.Component;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.node.ObjectNode;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
+import java.io.IOException;
 import java.time.Instant;
 import java.util.*;
 
 /**
  * Sync GitHub pull requests (all states) to local JSON files.
- * - no local sync state yet (first run): {@link #initialLoad()} walks every PR number from 1 up to
- *   the highest one currently known, fetching whichever aren't already stored locally
- * - otherwise: {@link #syncAllSince(Instant)} lists /pulls sorted by "updated desc", paginated,
+ * - no local sync state yet (first run): {@link #listPrNumbersForInitialLoad()} takes every PR number
+ *   from 1 up to the highest one currently known, keeping those not already stored locally
+ * - otherwise: {@link #fetchPrNumbersUpdatedSince(Instant)} lists /pulls sorted by "updated desc", paginated,
  *   stopping early once a page's PRs are no longer newer than the last sync boundary
  * - fetches the single-PR detail endpoint for each new/changed PR (diff stats, mergeable state)
  * - 403/429/5xx backoff + politeness delay (see GitHubApiClient)
- * - the last successful run's start time is tracked in a local "pulls-sync-state.json" file
+ * - a PR that fails to be fetched is retried at the end of the run; if it still fails, its number is
+ *   persisted so that the next run starts with it
+ * - the last successful run's start time, and the failed PR numbers, are tracked in a local
+ *   "pulls-sync-state.json" file (see {@link GitHubPullRequestSyncStateRepository})
  */
 @Component
 @Slf4j
@@ -38,27 +38,25 @@ public class GitHubPullRequestSyncRunner {
 
     private final GitHubSyncProperties props;
 
-    private final ObjectMapper mapper;
-
     private final GitHubPullRequestRepository prRepository;
 
     private final GitHubApiClient apiClient;
 
     private final String baseRepoApiUrl;
 
-    private final Path syncStateFile;
+    private final GitHubPullRequestSyncStateRepository syncStateRepository;
 
     private long syncGetByIdDelayMs;
     private long syncDelayMs;
     private Set<Integer> ignorePRNumbers;
 
-    public GitHubPullRequestSyncRunner(GitHubSyncProperties props, ObjectMapper mapper,
-                                       GitHubPullRequestRepository prRepository, GitHubApiClient apiClient) {
+    public GitHubPullRequestSyncRunner(GitHubSyncProperties props,
+                                       GitHubPullRequestRepository prRepository, GitHubApiClient apiClient,
+                                       GitHubPullRequestSyncStateRepository syncStateRepository) {
         this.props = props;
-        this.mapper = mapper;
         this.prRepository = prRepository;
         this.apiClient = apiClient;
-        this.syncStateFile = Path.of(props.getGithubSyncLocalDir(), "pulls-sync-state.json");
+        this.syncStateRepository = syncStateRepository;
         this.syncGetByIdDelayMs = props.getSyncGetByIdDelayMs();
         this.syncDelayMs = props.getDelayMs();
         this.ignorePRNumbers = (props.getIgnorePRNumbers() != null)? new HashSet<>(props.getIgnorePRNumbers()) : null;
@@ -69,29 +67,48 @@ public class GitHubPullRequestSyncRunner {
     public void syncAll() throws Exception {
         long startMillis = System.currentTimeMillis();
         Instant syncStartTime = Instant.now();
-        Instant since = loadLastSyncTime();
+        GitHubPullRequestSyncState previousState = syncStateRepository.load();
+        Instant since = previousState.lastSyncTime();
 
-        int prChangeCount;
+        // previously failed ones first
+        Set<Integer> toLoad = new LinkedHashSet<>(previousState.failedPrNumbers());
         if (since == null) {
             log.info("no local sync state: doing an initial load of {}/{}", props.getOrg(), props.getRepo());
-            prChangeCount = initialLoad();
+            toLoad.addAll(listPrNumbersForInitialLoad());
         } else {
             log.info("incremental sync: fetching pull requests updated since {}", since);
-            prChangeCount = syncAllSince(since);
+            toLoad.addAll(fetchPrNumbersUpdatedSince(since).keySet());
+        }
+        if (ignorePRNumbers != null) {
+            toLoad.removeAll(ignorePRNumbers);
         }
 
-        saveLastSyncTime(syncStartTime);
+        log.info("loading {} pull requests one by one", toLoad.size());
+        LoadResult result = loadPullRequests(toLoad);
+        int prChangeCount = result.savedCount();
+        Set<Integer> failed = result.failedNumbers();
+        if (!failed.isEmpty()) {
+            log.info("retrying {} pull requests that failed to be fetched", failed.size());
+            LoadResult retryResult = loadPullRequests(failed);
+            prChangeCount += retryResult.savedCount();
+            failed = retryResult.failedNumbers();
+        }
+
+        syncStateRepository.save(new GitHubPullRequestSyncState(syncStartTime, failed));
         if (prChangeCount > 0) {
             prRepository.compactAll();
         }
 
         int millis = (int) (System.currentTimeMillis() - startMillis);
-        log.info("done syncAll, saved {} changes, took {} ms", prChangeCount, millis);
+        log.info("done syncAll, saved {} changes, {} pull requests failed, took {} ms", prChangeCount, failed.size(), millis);
+        if (!failed.isEmpty()) {
+            log.warn("failed pull requests, to be fetched again by the next sync: {}", failed);
+        }
     }
 
     /**
      * Initial load, used when nothing has been synced yet. The "sort=updated desc" paginated
-     * listing used by {@link #syncAllSince} is unsafe here: an initial load can take many pages,
+     * listing used by {@link #fetchPrNumbersUpdatedSince} is unsafe here: an initial load can take many pages,
      * and a PR updated while it's still in progress reorders itself towards the front of that
      * listing, which can cause page-based pagination to skip PRs entirely.
      * <p>
@@ -100,49 +117,22 @@ public class GitHubPullRequestSyncRunner {
      * and fetches whichever aren't already stored locally — making the initial load resumable: if
      * it's interrupted partway through, PRs already saved are skipped on the next attempt.
      */
-    private int initialLoad() throws Exception {
+    private List<Integer> listPrNumbersForInitialLoad() throws Exception {
         int maxPrNumber = fetchMaxPrNumber();
         if (maxPrNumber <= 0) {
             log.info("no pull requests found for {}/{}", props.getOrg(), props.getRepo());
-            return 0;
+            return List.of();
         }
         Map<Integer, Instant> alreadyLoaded = prRepository.listAllPRNumberWithUpdateTime();
-        final int prToLoadCount = maxPrNumber - alreadyLoaded.size();
-        log.info("initial load: scanning PR #1..#{}, {} already stored locally, remain to load: {}", maxPrNumber, alreadyLoaded.size(), prToLoadCount);
+        log.info("initial load: scanning PR #1..#{}, {} already stored locally", maxPrNumber, alreadyLoaded.size());
 
-        int firstNumber = 1;
-        int prChangeCount = 0;
-        for (int number = firstNumber; number <= maxPrNumber; number++) {
-            if (alreadyLoaded.containsKey(number)) {
-                continue;
-            }
-            if (ignorePRNumbers != null && ignorePRNumbers.contains(number)) {
-                continue;
-            }
-            try {
-                SourceGitHubPullRequestDTO sourcePr = fetchGithubPullRequestDetails(number);
-                GitHubPullRequestDTO pr = SourceGitHubToAnnotatedPullRequestMapper.from(sourcePr);
-
-                prRepository.save(pr);
-                prChangeCount++;
-            } catch (Exception e) {
-                String errorMsg = e.getMessage();
-                if (errorMsg.contains("GitHub primary rate limit exhausted ... wait")) {
-                    sleep(120_000);
-                    syncGetByIdDelayMs += 15;
-                    number--;
-                    continue;
-                }
-                // PR numbers share the same sequence as plain issues, so a 404 here just means
-                // #number is an issue, not a PR; log and move on rather than aborting the load.
-                log.warn("  #{} : not a pull request, or failed to fetch, skipping: {}", number, e.toString());
-            }
-            sleep(syncGetByIdDelayMs);
-            if (number % 100 == 0) {
-                log.info("initial load progress: #{} ({}), saved [{}/{}] so far", number, maxPrNumber, prChangeCount, prToLoadCount);
+        List<Integer> result = new ArrayList<>();
+        for (int number = 1; number <= maxPrNumber; number++) {
+            if (!alreadyLoaded.containsKey(number)) {
+                result.add(number);
             }
         }
-        return prChangeCount;
+        return result;
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -160,55 +150,48 @@ public class GitHubPullRequestSyncRunner {
         return prs.get(0).number;
     }
 
+    private record LoadResult(int savedCount, Set<Integer> failedNumbers) {
+    }
+
     /**
-     * Incremental sync, in two phases: first page through the /pulls list (sorted "updated desc")
-     * to collect every PR number updated since {@code since}, then fetch and save each of them one
-     * by one. Splitting it this way keeps the listing phase fast (list calls only, no per-PR detail
-     * fetch in between), shrinking the window during which a PR updated mid-scan could reorder
-     * across a page boundary and get skipped.
+     * Fetches and saves the given PRs one by one. A failure does not stop the loop: the number is
+     * reported in the result. A number which is not a pull request is neither saved nor failed.
      */
-    private int syncAllSince(Instant since) throws Exception {
-        Map<Integer, Instant> toLoad = fetchPrNumbersUpdatedSince(since);
-        log.info("incremental sync: {} pull requests updated since {}, loading them one by one", toLoad.size(), since);
-
-        int prChangeCount = 0;
-        for (int number : toLoad.keySet()) {
-            if (ignorePRNumbers != null && ignorePRNumbers.contains(number)) {
-                continue;
-            }
+    private LoadResult loadPullRequests(Set<Integer> numbers) throws InterruptedException {
+        int savedCount = 0;
+        int processedCount = 0;
+        Set<Integer> failedNumbers = new LinkedHashSet<>();
+        for (int number : numbers) {
             try {
-                // TODO avoid querying twice the data from Rest API, cf data also loaded in fetchPrNumbersUpdatedSince() but only number was used
-                SourceGitHubPullRequestDTO sourcePr = fetchGithubPullRequestDetails(number);
-                GitHubPullRequestDTO previousPrOrNull = prRepository.findByNumber(number);
-                GitHubPullRequestDTO pr = SourceGitHubToAnnotatedPullRequestMapper.from(sourcePr);
-
-                if (previousPrOrNull == null) {
-                    prRepository.save(pr);
-                } else {
-                    // TODO avoid save overwriting all ... restore previous annotated data if available
-                    pr.annotated = previousPrOrNull.annotated;
-//                    prRepository.mutateIssue(number, toUpdate -> {
-//                       // TOCHECK: should rather copy all fields?
-//                    });
-                    prRepository.save(pr);
+                if (loadPullRequest(number)) {
+                    savedCount++;
                 }
-                prChangeCount++;
+            } catch (InterruptedException e) {
+                throw e;
             } catch (Exception e) {
-                String errorMsg = e.getMessage();
-                if (errorMsg != null && errorMsg.contains("GitHub primary rate limit exhausted ... wait")) {
-                    sleep(120_000);
-                    syncGetByIdDelayMs += 15;
-                    continue;
-                }
-                log.warn("  #{} : failed to fetch, skipping: {}", number, e.toString());
-                continue;
+                log.warn("  #{} : failed to fetch: {}", number, e.toString());
+                failedNumbers.add(number);
             }
             sleep(syncGetByIdDelayMs);
-            if (prChangeCount % 100 == 0) {
-                log.info("incremental sync progress: {} / {}", prChangeCount, toLoad.size());
+            processedCount++;
+            if (processedCount % 100 == 0) {
+                log.info("sync progress: [{}/{}], saved {}, failed {}", processedCount, numbers.size(), savedCount, failedNumbers.size());
             }
         }
-        return prChangeCount;
+        return new LoadResult(savedCount, failedNumbers);
+    }
+
+    /** Fetches and saves one PR, returns false if the number is not a pull request. */
+    private boolean loadPullRequest(int number) throws Exception {
+        // TODO in incremental sync, avoid querying twice the data from Rest API, cf data also loaded in fetchPrNumbersUpdatedSince() but only number was used
+        SourceGitHubPullRequestDTO sourcePr = fetchGithubPullRequestDetailsOrNull(number);
+        if (sourcePr == null) {
+            log.debug("  #{} : not a pull request, skipping", number);
+            return false;
+        }
+        // annotated data of an already stored PR is preserved by the repository
+        prRepository.save(SourceGitHubToAnnotatedPullRequestMapper.from(sourcePr));
+        return true;
     }
 
     /**
@@ -417,8 +400,21 @@ public class GitHubPullRequestSyncRunner {
     }
 
 
-    private SourceGitHubPullRequestDTO fetchGithubPullRequestDetails(int number) throws Exception {
-        SourceGitHubPullRequestDTO pr = apiClient.callHttpGet(baseRepoApiUrl + "/pulls/" + number, SourceGitHubPullRequestDTO.class);
+    /**
+     * Fetches a PR with its comments, commits and events, or returns null if #number is not a pull
+     * request. PR numbers share the same sequence as plain issues, so a 404 on the PR itself just
+     * means #number is an issue; a failure on any other call is thrown.
+     */
+    private SourceGitHubPullRequestDTO fetchGithubPullRequestDetailsOrNull(int number) throws Exception {
+        SourceGitHubPullRequestDTO pr;
+        try {
+            pr = apiClient.callHttpGet(baseRepoApiUrl + "/pulls/" + number, SourceGitHubPullRequestDTO.class);
+        } catch (GitHubApiException e) {
+            if (e.isNotFound()) {
+                return null;
+            }
+            throw e;
+        }
         log.debug("loading PR #{} createdAt: {} updatedAt:{}, details (comments:{}, reviewComments:{}, commits:{}, events)",
                 number, pr.getCreatedAt(), pr.getUpdatedAt(),
                 pr.comments, pr.reviewComments, pr.commits);
@@ -442,7 +438,12 @@ public class GitHubPullRequestSyncRunner {
                 ) {
                     pr.commits = pr.commitsData.size(); // workaround: correct source, to avoid re-fetch again
                 }
+            } catch(IOException | InterruptedException ex) {
+                throw ex;
             } catch(Exception ex) {
+                if (ex instanceof GitHubApiException apiEx && apiEx.isTransient()) {
+                    throw apiEx; // the whole PR will be fetched again
+                }
                 log.warn("Failed to get commits for PR #{} .. ignore, norethrow! ex:{}", pr.number, ex.getMessage());
             }
         }
@@ -612,26 +613,7 @@ public class GitHubPullRequestSyncRunner {
 
     /** Reads the start time of the last successful run, or null if none / unreadable. */
     public Instant loadLastSyncTime() {
-        if (!Files.exists(syncStateFile)) {
-            return null;
-        }
-        try {
-            JsonNode state = mapper.readTree(syncStateFile.toFile());
-            String s = state.path("lastSyncTime").asText(null);
-            return s != null ? Instant.parse(s) : null;
-        } catch (Exception e) {
-            log.warn("failed to read sync state file {}, falling back to full sync: {}",
-                    syncStateFile, e.toString());
-            return null;
-        }
-    }
-
-    /** Records the start time of this run, used as the "updated since" bound for the next incremental run. */
-    private void saveLastSyncTime(Instant syncStartTime) throws Exception {
-        ObjectNode state = mapper.createObjectNode();
-        state.put("lastSyncTime", syncStartTime.toString());
-        Files.createDirectories(Path.of(props.getGithubSyncLocalDir()));
-        Files.writeString(syncStateFile, mapper.writerWithDefaultPrettyPrinter().writeValueAsString(state));
+        return syncStateRepository.load().lastSyncTime();
     }
 
     private static void sleep(long ms) {

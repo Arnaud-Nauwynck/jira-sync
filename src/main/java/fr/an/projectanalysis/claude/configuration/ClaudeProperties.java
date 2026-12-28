@@ -4,12 +4,17 @@ import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
+
 @Component
 @ConfigurationProperties(prefix = "claude")
 @Data
 public class ClaudeProperties {
 
     private String workingDir;
+
+    /** Maximum duration of a CLI invocation, after which its process is killed. */
+    private Duration timeout = Duration.ofHours(1);
 
     /** Root dir where finished prompt invocations are persisted (see {@code ClaudeCodePromptBatchRepository}). */
     private String promptBatchLocalDir = "claude-prompt-batches";

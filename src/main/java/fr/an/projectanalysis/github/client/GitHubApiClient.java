@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.type.CollectionType;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -20,6 +21,8 @@ import java.util.concurrent.atomic.AtomicReference;
  * Delegates all HTTP calls to the GitHub REST API.
  * - primary rate limit (403 + X-RateLimit-Remaining: 0) backoff, sleeping until X-RateLimit-Reset
  * - secondary rate limit / 429 / 5xx backoff with retry, honoring Retry-After if present
+ * - network errors ({@link IOException}) are retried with the same backoff
+ * - any other non-200 status, or retries exhausted, throws {@link GitHubApiException}
  * - adds the configured Authorization header, if any
  */
 @Component
@@ -92,7 +95,18 @@ public class GitHubApiClient {
                 rb.header("Authorization", httpHeaderAuth);
             }
 
-            HttpResponse<String> resp = http.send(rb.build(), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> resp;
+            try {
+                resp = http.send(rb.build(), HttpResponse.BodyHandlers.ofString());
+            } catch (IOException e) {
+                if (attempt > 5) {
+                    throw e;
+                }
+                long backoff = exponentialBackoffMs(attempt);
+                log.warn("{} on {}, retry {} in {}ms", e, pathAndQuery, attempt, backoff);
+                sleep(backoff);
+                continue;
+            }
             updateRateLimitStatus(resp);
             int sc = resp.statusCode();
             if (sc == 200) {
@@ -111,7 +125,7 @@ public class GitHubApiClient {
                 sleep(backoff);
                 continue;
             }
-            throw new RuntimeException("HTTP " + sc + " on " + pathAndQuery + " : "
+            throw new GitHubApiException(sc, "HTTP " + sc + " on " + pathAndQuery + " : "
                     + resp.body().substring(0, Math.min(500, resp.body().length())));
         }
     }
@@ -165,7 +179,11 @@ public class GitHubApiClient {
     private static long retryAfterMs(HttpResponse<?> resp, int attempt) {
         return resp.headers().firstValue("Retry-After")
                 .map(s -> Long.parseLong(s.trim()) * 1000L)
-                .orElse((long) Math.min(60_000, 1000L * (1L << attempt))); // 2s,4s,8s,...
+                .orElseGet(() -> exponentialBackoffMs(attempt));
+    }
+
+    private static long exponentialBackoffMs(int attempt) {
+        return Math.min(60_000, 1000L * (1L << attempt)); // 2s,4s,8s,...
     }
 
     private static void sleepUntil(Instant instant) {
