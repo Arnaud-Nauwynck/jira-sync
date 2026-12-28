@@ -269,11 +269,11 @@ public class GitHubPullRequestService {
     }
 
     public void putPersonalInterrestComment(int number, String personalInterrestComment, Integer personalInterrestPriority10) {
-        GitHubPullRequestDTO pr = repository.getByNumber(number);
-        GitHubPullRequestExtraFieldsDTO annotated = pr.annotatedOrCreate();
-        annotated.personalInterrestComment = personalInterrestComment;
-        annotated.personalInterrestPriority10 = personalInterrestPriority10;
-        repository.mutateIssue(number, pr1 -> pr1.annotated = annotated);
+        repository.mutateIssue(number, pr -> {
+            GitHubPullRequestExtraFieldsDTO annotated = pr.annotatedOrCreate();
+            annotated.personalInterrestComment = personalInterrestComment;
+            annotated.personalInterrestPriority10 = personalInterrestPriority10;
+        });
     }
 
     public void removeAnnotation(int number) {

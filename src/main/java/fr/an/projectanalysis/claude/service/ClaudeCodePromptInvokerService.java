@@ -17,7 +17,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.File;
 import java.io.IOException;
 import java.time.LocalDateTime;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -112,17 +111,15 @@ public class ClaudeCodePromptInvokerService {
      * @return runningBatchId
      */
     public ClaudeCodePromptRunningBatch invokePrompt(String prompt, List<String> allowedTools, boolean verboseOutput, String model) throws IOException {
+        return invokePrompt(prompt, new ClaudeCodeInvocationOptions(allowedTools, List.of(), null, null, model), verboseOutput);
+    }
+
+    /** Same as {@link #invokePrompt(String, List, boolean, String)}, with all the CLI permission options. */
+    public ClaudeCodePromptRunningBatch invokePrompt(String prompt, ClaudeCodeInvocationOptions options, boolean verboseOutput) throws IOException {
         long startTime = System.currentTimeMillis();
         LocalDateTime startTimestamp = LocalDateTime.now();
-        List<String> command = new ArrayList<>(List.of("claude", "-p", prompt, "--output-format", "json"));
-        if (!allowedTools.isEmpty()) {
-            command.add("--allowedTools");
-            command.add(String.join(",", allowedTools));
-        }
-        if (model != null && !model.isBlank()) {
-            command.add("--model");
-            command.add(model);
-        }
+        List<String> command = ClaudeCodeCommandBuilder.build(prompt, options);
+        List<String> allowedTools = options.allowedTools();
         ProcessBuilder pb = new ProcessBuilder(command);
         if (props.getWorkingDir() != null && !props.getWorkingDir().isBlank()) {
             pb.directory(new File(props.getWorkingDir()));

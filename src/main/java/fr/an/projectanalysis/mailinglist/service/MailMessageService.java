@@ -251,11 +251,10 @@ public class MailMessageService {
     }
 
     public void putPersonalInterrestComment(String messageId, String personalInterrestComment, Integer personalInterrestPriority10) {
-        MailMessageDTO msg = repository.getByMessageId(messageId);
-        MailMessageExtraFieldsDTO annotated = msg.annotatedOrCreate();
-        annotated.personalInterrestComment = personalInterrestComment;
-        annotated.personalInterrestPriority10 = personalInterrestPriority10;
-        repository.putAnnotation(messageId, annotated);
+        repository.mutateAnnotation(messageId, annotated -> {
+            annotated.personalInterrestComment = personalInterrestComment;
+            annotated.personalInterrestPriority10 = personalInterrestPriority10;
+        });
     }
 
     public void removeAnnotation(String messageId) {

@@ -52,8 +52,10 @@ public class ClaudeCodePromptBatchRepository {
 
     public void save(ClaudeCodePromptBatchDTO batch) {
         int year = partitionYearOf(batch);
-        YearPartitionUtils.appendChangeLine(mapper, baseDir, year, batch, changeFileLock,
-                "prompt started at " + batch.startTime);
+        synchronized (changeFileLock) {
+            YearPartitionUtils.appendChangeLine(mapper, baseDir, year, batch,
+                    "prompt started at " + batch.startTime);
+        }
     }
 
     /** Reads all finished prompt batches, across all partitions, oldest partitions first. */

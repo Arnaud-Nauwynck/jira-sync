@@ -390,7 +390,7 @@ public class GitHubPullRequestSyncRunner {
                             } else {
                                 log.warn("MISMATCH PR #" + pr.number + " expecting " + pr.commits + " commits, got " + commitsData2.size());
                                 if (commitsData2.size() > pr.commits) {
-                                    pr.commits = commitsData2.size(); // Work around: set  to avoid re-logging warn
+                                    toUpdate.commits = commitsData2.size(); // Work around: set  to avoid re-logging warn
                                 }
                             }
                         }

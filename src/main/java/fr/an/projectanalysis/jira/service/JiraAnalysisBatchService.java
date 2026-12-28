@@ -124,7 +124,7 @@ public class JiraAnalysisBatchService {
             JiraIssueDTO issue = jiraIssueRepository.findByKey(jiraKey);
             if (issue == null) {
                 log.warn("Skip jira analysis for {}: issue not found", jiraKey);
-            } else if (hasAnalysis(issue)) {
+            } else if (issue.annotated != null && issue.annotated.hasAnalysis()) {
                 log.info("Skip jira analysis for {}: analysisSummary already available", jiraKey);
             } else {
                 res.add(issue);
@@ -135,11 +135,6 @@ public class JiraAnalysisBatchService {
 
     private static String title(JiraIssueDTO issue) {
         return issue != null && issue.fields != null ? issue.fields.summary : null;
-    }
-
-    private boolean hasAnalysis(JiraIssueDTO issue) {
-        return issue != null && issue.annotated != null
-                && issue.annotated.analysisSummary != null && !issue.annotated.analysisSummary.isBlank();
     }
 
 }

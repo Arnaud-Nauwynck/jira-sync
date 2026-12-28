@@ -1,7 +1,6 @@
 package fr.an.projectanalysis.jira.mcp;
 
 import fr.an.projectanalysis.jira.repository.JiraIssueRepository;
-import fr.an.projectanalysis.jira.rest.dtos.IssueExtraFieldsDTO;
 import fr.an.projectanalysis.jira.rest.dtos.JiraIssueDTO;
 import fr.an.projectanalysis.jira.rest.dtos.UserJiraIssueStatsDTO;
 import fr.an.projectanalysis.jira.service.JiraIssueCriteria;
@@ -110,12 +109,11 @@ public class JiraMcpTools {
         log.info("mcp tool updateJiraAnnotation({}, ..) tokens:{}\n" +
                 "analysisSummary:\n{}", key, analysisSummaryTokensConsumed, analysisSummary);
         changeLogService.addEvent(new McpToolCallChange("setJiraAnnotationSummarised", "key=" + key));
-        JiraIssueDTO issue = issueService.getByKey(key);
-        IssueExtraFieldsDTO annotated = issue.annotatedOrCreate();
-        annotated.analysisSummary = analysisSummary;
-        annotated.analysisSummaryLastUpdateTime = LocalDateTime.now();
-        annotated.analysisSummaryTokensConsumed = analysisSummaryTokensConsumed;
-        jiraIssueRepository.putAnnotation(key, annotated);
+        jiraIssueRepository.mutateAnnotation(key, annotated -> {
+            annotated.analysisSummary = analysisSummary;
+            annotated.analysisSummaryLastUpdateTime = LocalDateTime.now();
+            annotated.analysisSummaryTokensConsumed = analysisSummaryTokensConsumed;
+        });
     }
 
     @Tool(description = "Set jira issue annotations developmentWorkDescribed = "
@@ -129,12 +127,11 @@ public class JiraMcpTools {
         log.info("mcp tool updateJiraAnnotationComment({}, ..) tokens:{}\n"
                 + "developmentWorkDescribed: \n{}", key, developmentWorkTokensConsumed, developmentWorkDescribed);
         changeLogService.addEvent(new McpToolCallChange("putJiraAnnotationComment", "key=" + key));
-        JiraIssueDTO issue = issueService.getByKey(key);
-        IssueExtraFieldsDTO annotated = issue.annotatedOrCreate();
-        annotated.developmentWorkDescribed = developmentWorkDescribed;
-        annotated.developmentWorkTokensConsumed = developmentWorkTokensConsumed;
-        annotated.developmentWorkLastUpdateTime = LocalDateTime.now();
-        jiraIssueRepository.putAnnotation(key, annotated);
+        jiraIssueRepository.mutateAnnotation(key, annotated -> {
+            annotated.developmentWorkDescribed = developmentWorkDescribed;
+            annotated.developmentWorkTokensConsumed = developmentWorkTokensConsumed;
+            annotated.developmentWorkLastUpdateTime = LocalDateTime.now();
+        });
     }
 
 }

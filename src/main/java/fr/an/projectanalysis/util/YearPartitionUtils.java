@@ -112,7 +112,8 @@ public class YearPartitionUtils {
         try (ZipInputStream zis = new ZipInputStream(Files.newInputStream(zipFile), StandardCharsets.UTF_8)) {
             ZipEntry entry = zis.getNextEntry();
             if (entry == null) {
-                return;
+                // writeSnapshot() always writes an entry: the file is damaged, not an empty partition
+                throw new IOException("no zip entry, empty or corrupted file");
             }
             BufferedReader reader = new BufferedReader(new InputStreamReader(zis, StandardCharsets.UTF_8));
             String line;
@@ -150,17 +151,16 @@ public class YearPartitionUtils {
         }
     }
 
-    /** Appends one change record as a json line to the partition's changes log, under {@code changeFileLock}.
-     * {@code recordLabel} only identifies the record in the failure message (eg "#1234" or "PROJ-123"). */
+    /** Appends one change record as a json line to the partition's changes log. The caller must hold the
+     * partition's write lock. {@code recordLabel} only identifies the record in the failure message
+     * (eg "#1234" or "PROJ-123"). */
     public static void appendChangeLine(ObjectMapper mapper, Path baseDir, int year,
-            Object changeRecord, Object changeFileLock, String recordLabel) {
+            Object changeRecord, String recordLabel) {
         String appendText = "\n" + mapper.writeValueAsString(changeRecord) + "\n";
         try {
             Files.createDirectories(partitionDir(baseDir, year));
-            synchronized (changeFileLock) {
-                Files.writeString(changesFile(baseDir, year), appendText,
-                        StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            }
+            Files.writeString(changesFile(baseDir, year), appendText,
+                    StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException e) {
             throw new UncheckedIOException("failed to append change for " + recordLabel
                     + " in " + partitionDirName(year), e);

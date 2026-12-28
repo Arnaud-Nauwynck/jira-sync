@@ -311,14 +311,10 @@ public class JiraIssueService {
     }
 
     public void putPersonalInterrestComment(String key, String personalInterrestComment, Integer personalInterrestPriority10) {
-        JiraIssueDTO issue = repository.getByKey(key);
-        IssueExtraFieldsDTO annotated = issue.getAnnotated();
-        if (annotated == null) {
-            annotated = new IssueExtraFieldsDTO();
-        }
-        annotated.setPersonalInterrestComment(personalInterrestComment);
-        annotated.setPersonalInterrestPriority10(personalInterrestPriority10);
-        repository.putAnnotation(key, annotated);
+        repository.mutateAnnotation(key, annotated -> {
+            annotated.setPersonalInterrestComment(personalInterrestComment);
+            annotated.setPersonalInterrestPriority10(personalInterrestPriority10);
+        });
     }
 
     public void removeAnnotation(String key) {

@@ -11,6 +11,8 @@ import fr.an.projectanalysis.mailinglist.rest.dtos.MailMessageExtraFieldsDTO;
 import fr.an.projectanalysis.mailinglist.rest.dtos.SenderCountDTO;
 import fr.an.projectanalysis.service.MailingListChange;
 import fr.an.projectanalysis.service.RecentChangeLogService;
+import fr.an.projectanalysis.util.LockedPartition;
+import fr.an.projectanalysis.util.RejectedChangeLines;
 import jakarta.annotation.Nonnull;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -30,7 +32,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.time.OffsetDateTime;
-import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -38,6 +39,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -48,7 +51,8 @@ import java.util.zip.ZipOutputStream;
 
 /**
  * Reads, writes and queries the mailing-list messages persisted to disk, partitioned by the month
- * the message was sent in ("archived={yyyy-MM}" sub-directories, e.g. "archived=2026-01" — see
+ * of the mbox archive they come from, which may differ from the month of their Date header
+ * ("archived={yyyy-MM}" sub-directories, e.g. "archived=2026-01" — see
  * {@code src/test/data/mailing-list/archived=2026-01/}), each holding:
  * - "data.ndjson.zip": a single-entry zip of the compacted snapshot of all messages in the partition
  *   (one JSON object per line).
@@ -58,14 +62,13 @@ import java.util.zip.ZipOutputStream;
  *   {@code {"change":"updateAnnotation","messageId":<id>,"annotated":<extraFields>}} or
  *   {@code {"change":"removeAnnotation","messageId":<id>}}.
  * The effective state of a partition is the snapshot with the changes log replayed on top.
- * Messages with a missing/unparsable Date header fall into the {@link #UNKNOWN_MONTH} partition
- * ("archived=unknown").
+ * The {@link #UNKNOWN_MONTH} partition ("archived=unknown") is left out of date range queries.
  * <p>
  * Mirrors {@code fr.an.jira.github.repository.GitHubPullRequestRepository}'s on-disk format,
  * keyed by Message-ID instead of a PR number.
  * <p>
  * Messages are held and persisted in their type-safe {@link MailMessageDTO} (flattened/annotated)
- * shape; {@link #save} and {@link #savePartitionData} are the only places a raw
+ * shape; {@link #savePartitionData} is the only place a raw
  * {@link SourceMailMessageDTO} (mirroring the parsed mbox archive message) still comes in,
  * immediately converted via {@link SourceMailMessageToAnnotatedMailMessageMapper}.
  */
@@ -89,14 +92,13 @@ public class MailMessageRepository {
      * which should not feed the live "recent activity" feed. */
     private final RecentChangeLogService changeLogService;
 
-    private final Object changeFileLock = new Object();
-
     /** partition month ("yyyy-MM") -> (Message-ID -> current message), lazily loaded from disk. */
-    private final Map<String, Map<String, MailMessageDTO>> partitionCache = new ConcurrentHashMap<>();
+    private final Map<String, LockedPartition<String, MailMessageDTO>> partitions = new ConcurrentHashMap<>();
 
     /** partition month -> message count, and sender -> {count,minDate,maxDate}, loaded from {@value #STATS_FILE}
      * (or recomputed if missing) on first access, kept up to date incrementally as messages are created, and
-     * re-persisted on compact/recompact. */
+     * re-persisted on compact/recompact.
+     * Updated under the lock on {@code this}, which must be taken before any partition lock, never after. */
     private final Map<String, Integer> partitionCounts = new ConcurrentHashMap<>();
     private final Map<String, SenderStats> senderStats = new ConcurrentHashMap<>();
     private volatile boolean partitionCountsLoaded = false;
@@ -165,64 +167,50 @@ public class MailMessageRepository {
         if (partitionData.isEmpty()) {
             return;
         }
-        Map<String, MailMessageDTO> cachedPartition = cachedPartitionData(partition);
-        List<MailMessageChangeRecord> chgRecords = new ArrayList<>(partitionData.size());
-        List<MailMessageDTO> mappedMessages = new ArrayList<>(partitionData.size());
-        List<MailMessageDTO> created = new ArrayList<>();
+        List<MailMessageDTO> messages = new ArrayList<>(partitionData.size());
         for (SourceMailMessageDTO src : partitionData) {
             MailMessageDTO msg = SourceMailMessageToAnnotatedMailMessageMapper.from(src);
-            String messageId = requireMessageId(msg);
-            MailMessageDTO previous = cachedPartition.get(messageId);
-            if (previous == null) {
-                chgRecords.add(new CreateMailMessageChangeRecord(msg));
-                created.add(msg);
-                fireChange(messageId, msg.subject, "create");
-            } else {
-                msg.annotated = previous.annotated;
-                chgRecords.add(new UpdateMailMessageChangeRecord(msg));
-                fireChange(messageId, msg.subject, "update");
-            }
-            mappedMessages.add(msg);
+            requireMessageId(msg);
+            messages.add(msg);
         }
-        appendChanges(partition, chgRecords);
-        for (MailMessageDTO msg : mappedMessages) {
-            cachedPartition.put(msg.messageId, msg);
-        }
-        if (!created.isEmpty()) {
-            ensurePartitionCountsLoaded();
-            partitionCounts.merge(partition, created.size(), Integer::sum);
-            for (MailMessageDTO msg : created) {
-                senderStats.computeIfAbsent(senderOf(msg), s -> new SenderStats()).addDate(msg.date);
-            }
-        }
+        saveMessages(partition, messages);
     }
 
-    /**
-     * Maps the message to its persisted {@link MailMessageDTO} form and creates or updates it,
-     * carrying over any previously persisted {@code annotated} data on update.
-     * Should be used only for incremental synchronization within a month, otherwise see
-     * {@link #savePartitionData(String, List)}.
-     */
-    public void save(SourceMailMessageDTO src) {
-        MailMessageDTO msg = SourceMailMessageToAnnotatedMailMessageMapper.from(src);
-        String messageId = requireMessageId(msg);
-        String partition = partitionMonthOf(msg);
-        Map<String, MailMessageDTO> cachedPartition = cachedPartitionData(partition);
-        MailMessageDTO previous = cachedPartition.get(messageId);
-        MailMessageChangeRecord chgRecord;
-        if (previous == null) {
-            chgRecord = new CreateMailMessageChangeRecord(msg);
-            ensurePartitionCountsLoaded();
-            partitionCounts.merge(partition, 1, Integer::sum);
-            senderStats.computeIfAbsent(senderOf(msg), s -> new SenderStats()).addDate(msg.date);
-            fireChange(messageId, msg.subject, "create");
-        } else {
-            msg.annotated = previous.annotated;
-            chgRecord = new UpdateMailMessageChangeRecord(msg);
-            fireChange(messageId, msg.subject, "update");
+    /** Creates or updates the messages of one partition, carrying over their previous annotations. */
+    private void saveMessages(String month, List<MailMessageDTO> messages) {
+        ensurePartitionCountsLoaded();
+        List<MailMessageDTO> created = new ArrayList<>();
+        List<MailMessageDTO> updated = new ArrayList<>();
+        synchronized (this) {
+            partition(month).write(msgById -> {
+                Map<String, MailMessageDTO> staged = new LinkedHashMap<>();
+                List<MailMessageChangeRecord> chgRecords = new ArrayList<>(messages.size());
+                for (MailMessageDTO msg : messages) {
+                    MailMessageDTO previous = staged.containsKey(msg.messageId)
+                            ? staged.get(msg.messageId) : msgById.get(msg.messageId);
+                    if (previous == null) {
+                        chgRecords.add(new CreateMailMessageChangeRecord(msg));
+                        created.add(msg);
+                    } else {
+                        msg.annotated = previous.annotated;
+                        chgRecords.add(new UpdateMailMessageChangeRecord(msg));
+                        updated.add(msg);
+                    }
+                    staged.put(msg.messageId, msg);
+                }
+                appendChanges(month, chgRecords);
+                msgById.putAll(staged);
+                return null;
+            });
+            if (!created.isEmpty()) {
+                partitionCounts.merge(month, created.size(), Integer::sum);
+                for (MailMessageDTO msg : created) {
+                    senderStats.computeIfAbsent(senderOf(msg), s -> new SenderStats()).addDate(msg.date);
+                }
+            }
         }
-        appendChange(partition, chgRecord);
-        cachedPartition.put(messageId, msg);
+        created.forEach(msg -> fireChange(msg.messageId, msg.subject, "create"));
+        updated.forEach(msg -> fireChange(msg.messageId, msg.subject, "update"));
     }
 
     public boolean exists(String messageId) {
@@ -242,19 +230,28 @@ public class MailMessageRepository {
      * partition doesn't have it) every partition is scanned, as before.
      */
     public MailMessageDTO findByMessageId(String key) {
+        Location location = locate(key);
+        return location != null ? location.message() : null;
+    }
+
+    /** A message, with the partition month actually holding it. */
+    private record Location(String month, MailMessageDTO message) {
+    }
+
+    private Location locate(String key) {
         Matcher m = DATE_PREFIXED_KEY.matcher(key);
         String messageId = key;
         if (m.matches()) {
             messageId = m.group(2);
-            MailMessageDTO found = cachedPartitionData(m.group(1)).get(messageId);
+            MailMessageDTO found = partition(m.group(1)).get(messageId);
             if (found != null) {
-                return found;
+                return new Location(m.group(1), found);
             }
         }
         for (String month : findAllPartitionMonths()) {
-            MailMessageDTO found = cachedPartitionData(month).get(messageId);
+            MailMessageDTO found = partition(month).get(messageId);
             if (found != null) {
-                return found;
+                return new Location(month, found);
             }
         }
         return null;
@@ -274,7 +271,7 @@ public class MailMessageRepository {
     public List<String> findAllMessageIds() {
         List<String> ids = new ArrayList<>();
         for (String month : findAllPartitionMonths()) {
-            ids.addAll(cachedPartitionData(month).keySet());
+            ids.addAll(partition(month).keys());
         }
         return ids;
     }
@@ -283,7 +280,7 @@ public class MailMessageRepository {
     public List<MailMessageDTO> findAll() {
         List<MailMessageDTO> all = new ArrayList<>();
         for (String month : findAllPartitionMonths()) {
-            all.addAll(cachedPartitionData(month).values());
+            all.addAll(partition(month).values());
         }
         return all;
     }
@@ -320,7 +317,13 @@ public class MailMessageRepository {
 
     /** Loads {@link #partitionCounts} and {@link #senderStats} from {@value #STATS_FILE} on first call, or
      * recomputes and persists them from the partitions on disk when the file is missing/unreadable. */
-    private synchronized void ensurePartitionCountsLoaded() {
+    private void ensurePartitionCountsLoaded() {
+        if (!partitionCountsLoaded) {
+            loadPartitionCounts();
+        }
+    }
+
+    private synchronized void loadPartitionCounts() {
         if (partitionCountsLoaded) {
             return;
         }
@@ -341,10 +344,13 @@ public class MailMessageRepository {
                 log.warn("failed to read {}, recomputing from partitions", statsFile, e);
             }
         }
+        // a previous attempt may have failed half-way on a damaged partition: do not count twice
+        partitionCounts.clear();
+        senderStats.clear();
         for (String month : findAllPartitionMonths()) {
-            Map<String, MailMessageDTO> data = cachedPartitionData(month);
+            List<MailMessageDTO> data = partition(month).values();
             partitionCounts.put(month, data.size());
-            for (MailMessageDTO msg : data.values()) {
+            for (MailMessageDTO msg : data) {
                 senderStats.computeIfAbsent(senderOf(msg), s -> new SenderStats()).addDate(msg.date);
             }
         }
@@ -373,7 +379,7 @@ public class MailMessageRepository {
     /** Streams every message whose partition month falls within [fromMonth, toMonth] to the callback. */
     public void scanMessages(String fromMonth, String toMonth, BiConsumer<String, MailMessageDTO> callback) {
         for (String month : findPartitionMonthsBetween(fromMonth, toMonth)) {
-            for (MailMessageDTO msg : cachedPartitionData(month).values()) {
+            for (MailMessageDTO msg : partition(month).values()) {
                 callback.accept(month, msg);
             }
         }
@@ -395,7 +401,7 @@ public class MailMessageRepository {
         List<String> partitions = findPartitionMonthsBetween(fromMonth, toMonth);
         for (int i = partitions.size() - 1; i >= 0; i--) {
             String month = partitions.get(i);
-            for (MailMessageDTO msg : cachedPartitionData(month).values()) {
+            for (MailMessageDTO msg : partition(month).values()) {
                 if (!callback.accept(month, msg)) {
                     return;
                 }
@@ -419,34 +425,51 @@ public class MailMessageRepository {
     }
 
     public void putAnnotation(String messageId, MailMessageExtraFieldsDTO annotated) {
-        MailMessageDTO msg = getByMessageId(messageId); // points to cached partition data... updating => update cache!
-        msg.annotated = annotated;
-        String partition = partitionMonthOf(msg);
-        appendChange(partition, new UpdateAnnotationMailMessageChangeRecord(messageId, annotated));
-        fireChange(messageId, msg.subject, "updateAnnotation");
+        replaceAnnotation(messageId, "updateAnnotation", msg -> msg.annotated = annotated,
+                msg -> new UpdateAnnotationMailMessageChangeRecord(msg.messageId, msg.annotated));
+    }
+
+    /** Atomically modifies the annotation of a message (created if absent). {@code mutator} receives a
+     * private copy, and may be called again in case of a concurrent change. */
+    public void mutateAnnotation(String messageId, Consumer<MailMessageExtraFieldsDTO> mutator) {
+        replaceAnnotation(messageId, "updateAnnotation", msg -> mutator.accept(msg.annotatedOrCreate()),
+                msg -> new UpdateAnnotationMailMessageChangeRecord(msg.messageId, msg.annotated));
     }
 
     public void removeAnnotation(String messageId) {
-        MailMessageDTO msg = getByMessageId(messageId); // points to cached partition data... updating => update cache!
-        msg.annotated = null;
-        String partition = partitionMonthOf(msg);
-        appendChange(partition, new RemoveAnnotationMailMessageChangeRecord(messageId));
-        fireChange(messageId, msg.subject, "removeAnnotation");
+        replaceAnnotation(messageId, "removeAnnotation", msg -> msg.annotated = null,
+                msg -> new RemoveAnnotationMailMessageChangeRecord(msg.messageId));
+    }
+
+    private void replaceAnnotation(String key, String changeType, Consumer<MailMessageDTO> change,
+            Function<MailMessageDTO, MailMessageChangeRecord> toChangeRecord) {
+        Location location = locate(key);
+        if (location == null) {
+            throw new IllegalArgumentException("Mail message " + key + " not found");
+        }
+        String month = location.month();
+        MailMessageDTO msg = partition(month).replace(location.message().messageId, current -> {
+            MailMessageDTO copy = mapper.readValue(mapper.writeValueAsString(current), MailMessageDTO.class);
+            change.accept(copy);
+            return copy;
+        }, updated -> appendChange(month, toChangeRecord.apply(updated)));
+        fireChange(msg.messageId, msg.subject, changeType);
     }
 
     /** Folds the pending changes log into a fresh compacted snapshot, then clears the changes log
      * and re-persists the partition/sender stats (see {@value #STATS_FILE}). */
     public void compact(String month) {
-        writeSnapshot(month, cachedPartitionData(month).values());
-        clearChangesFile(month);
-        ensurePartitionCountsLoaded();
-        partitionCounts.put(month, cachedPartitionData(month).size());
-        writePartitionCountsFile();
+        partition(month).compact();
+        updatePartitionCount(month);
     }
 
     public void compactAll() {
         for (String month : findAllPartitionMonths()) {
-            compact(month);
+            try {
+                compact(month);
+            } catch (Exception ex) {
+                log.error("Failed to compact partition {}, continuing with the others", partitionDirName(month), ex);
+            }
         }
     }
 
@@ -455,18 +478,25 @@ public class MailMessageRepository {
      * replayed changes), then rewrites the compacted snapshot and clears the changes log.
      */
     public void recompact(String month) {
-        Map<String, MailMessageDTO> reloaded = readPartitionFromDisk(month);
-        partitionCache.put(month, reloaded);
-        writeSnapshot(month, reloaded.values());
-        clearChangesFile(month);
+        partition(month).recompact();
+        updatePartitionCount(month);
+    }
+
+    private void updatePartitionCount(String month) {
         ensurePartitionCountsLoaded();
-        partitionCounts.put(month, reloaded.size());
-        writePartitionCountsFile();
+        synchronized (this) {
+            partitionCounts.put(month, partition(month).size());
+            writePartitionCountsFile();
+        }
     }
 
     public void recompactAll() {
         for (String month : findAllPartitionMonths()) {
-            recompact(month);
+            try {
+                recompact(month);
+            } catch (Exception ex) {
+                log.error("Failed to recompact partition {}, continuing with the others", partitionDirName(month), ex);
+            }
         }
     }
 
@@ -478,10 +508,6 @@ public class MailMessageRepository {
         }
     }
 
-    static String partitionMonthOf(MailMessageDTO msg) {
-        return (msg.date != null) ? YearMonth.from(msg.date).toString() : UNKNOWN_MONTH;
-    }
-
     private static String requireMessageId(MailMessageDTO msg) {
         String messageId = msg.messageId;
         if (messageId == null || messageId.isBlank()) {
@@ -490,8 +516,11 @@ public class MailMessageRepository {
         return messageId;
     }
 
-    private Map<String, MailMessageDTO> cachedPartitionData(String month) {
-        return partitionCache.computeIfAbsent(month, this::readPartitionFromDisk);
+    private LockedPartition<String, MailMessageDTO> partition(String month) {
+        return partitions.computeIfAbsent(month, m -> new LockedPartition<>(
+                () -> readPartitionFromDisk(m),
+                messages -> writeSnapshot(m, messages),
+                () -> clearChangesFile(m)));
     }
 
     private Map<String, MailMessageDTO> readPartitionFromDisk(String month) {
@@ -499,7 +528,9 @@ public class MailMessageRepository {
         try {
             readSnapshot(month, result);
         } catch (Exception ex) {
-            log.error("Failed to read mail message snapshot for partition month=" + month, ex);
+            // never cache a partial partition: compaction would overwrite the snapshot with it
+            throw new RuntimeException("Failed to read mail message snapshot "
+                    + snapshotFile(month) + " of partition " + partitionDirName(month), ex);
         }
         replayChanges(month, result);
         return result;
@@ -513,7 +544,8 @@ public class MailMessageRepository {
         try (ZipInputStream zis = new ZipInputStream(Files.newInputStream(zipFile), StandardCharsets.UTF_8)) {
             ZipEntry entry = zis.getNextEntry();
             if (entry == null) {
-                return;
+                // writeSnapshot() always writes an entry: the file is damaged, not an empty partition
+                throw new IOException("no zip entry, empty or corrupted file");
             }
             BufferedReader reader = new BufferedReader(new InputStreamReader(zis, StandardCharsets.UTF_8));
             String line;
@@ -603,8 +635,10 @@ public class MailMessageRepository {
                 try {
                     rec = mapper.readValue(line, MailMessageChangeRecord.class);
                 } catch(Exception ex) {
-                    log.error("FATAL ... failed to reload change log for MailingList, ignore, no rethrow!! line:\n" + line + "\n", ex);
-                    continue; // ignore no rethrow!
+                    log.error("Failed to reload a change of " + file + ", keeping it in "
+                            + RejectedChangeLines.REJECTED_FILE + ", line:\n" + line + "\n", ex);
+                    RejectedChangeLines.keep(file, line);
+                    continue;
                 }
                 if (rec instanceof CreateMailMessageChangeRecord chg) {
                     msgByMessageId.put(chg.data.messageId, chg.data);
@@ -614,12 +648,16 @@ public class MailMessageRepository {
                     MailMessageDTO prev = msgByMessageId.get(chg.messageId);
                     if (prev != null) {
                         prev.annotated = chg.annotated;
-                    } // else should not occur, ignore anyway
+                    } else {
+                        keepOrphanChange(file, line);
+                    }
                 } else if (rec instanceof RemoveAnnotationMailMessageChangeRecord chg) {
                     MailMessageDTO prev = msgByMessageId.get(chg.messageId);
                     if (prev != null) {
                         prev.annotated = null;
-                    } // else should not occur, ignore anyway
+                    } else {
+                        keepOrphanChange(file, line);
+                    }
                 } else {
                     log.warn("unexpected change type " + rec.getChange() + " in file '" + file + "' ... ignore");
                 }
@@ -627,6 +665,13 @@ public class MailMessageRepository {
         } catch (IOException e) {
             throw new UncheckedIOException("failed to read changes log " + file, e);
         }
+    }
+
+    /** An annotation change of a message absent from this partition: keep it, compaction would lose it. */
+    private void keepOrphanChange(Path changesFile, String line) {
+        log.warn("No message for a change of {}, keeping it in {}, line:\n{}",
+                changesFile, RejectedChangeLines.REJECTED_FILE, line);
+        RejectedChangeLines.keep(changesFile, line);
     }
 
     private void appendChange(String month, MailMessageChangeRecord chgRecord) {
@@ -641,9 +686,7 @@ public class MailMessageRepository {
         String appendText = sb.toString();
         try {
             Files.createDirectories(partitionDir(month));
-            synchronized (changeFileLock) {
-                Files.writeString(changesFile(month), appendText, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            }
+            Files.writeString(changesFile(month), appendText, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
         } catch (IOException e) {
             throw new UncheckedIOException("failed to append changes in " + partitionDirName(month), e);
         }

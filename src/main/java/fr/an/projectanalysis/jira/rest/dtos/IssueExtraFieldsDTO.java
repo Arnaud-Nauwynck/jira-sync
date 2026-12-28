@@ -28,4 +28,8 @@ public class IssueExtraFieldsDTO implements AnnotatedExtraFields {
 
     public String personalInterrestComment;
     public Integer personalInterrestPriority10;
+
+    public boolean hasAnalysis() {
+        return analysisSummary != null && !analysisSummary.isBlank();
+    }
 }

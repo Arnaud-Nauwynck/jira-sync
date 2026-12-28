@@ -11,6 +11,8 @@ import fr.an.projectanalysis.jira.rest.dtos.JiraIssueDTO;
 import fr.an.projectanalysis.jira.rest.dtos.YearCountDTO;
 import fr.an.projectanalysis.service.JiraIssueChange;
 import fr.an.projectanalysis.service.RecentChangeLogService;
+import fr.an.projectanalysis.util.LockedPartition;
+import fr.an.projectanalysis.util.RejectedChangeLines;
 import fr.an.projectanalysis.util.YearPartitionUtils;
 import jakarta.annotation.Nonnull;
 import lombok.AllArgsConstructor;
@@ -30,6 +32,7 @@ import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Reads, writes and queries the Jira issues persisted to disk, partitioned by issue creation year
@@ -58,8 +61,6 @@ public class JiraIssueRepository {
 
     private final Path baseDir;
 
-    private final Object changeFileLock = new Object();
-
     /** Not null when Spring-managed; null when constructed directly by a one-off migration tool,
      * which should not feed the live "recent activity" feed. */
     private final RecentChangeLogService changeLogService;
@@ -67,10 +68,11 @@ public class JiraIssueRepository {
     private int logReloadPartitionThresholdMillis = 0;
 
     /** partition year -> (issue key -> current issue), lazily loaded from disk and kept up to date. */
-    private final Map<Integer, Map<String, JiraIssueDTO>> partitionCache = new ConcurrentHashMap<>();
+    private final Map<Integer, LockedPartition<String, JiraIssueDTO>> partitions = new ConcurrentHashMap<>();
 
     /** partition year -> issue count/min/max number, loaded from {@value #STATS_FILE} (or recomputed if missing)
-     * on first access, kept up to date incrementally as issues are created, and re-persisted on compact/recompact. */
+     * on first access, kept up to date incrementally as issues are created, and re-persisted on compact/recompact.
+     * Updated under the lock on {@code this}, which must be taken before any partition lock, never after. */
     private final Map<Integer, PartitionIndexes> partitionStats = new ConcurrentHashMap<>();
     private volatile boolean partitionStatsLoaded = false;
 
@@ -143,22 +145,27 @@ public class JiraIssueRepository {
         JiraIssueDTO issue = SourceJiraToAnnotatedIssueMapper.from(jiraSourceIssue);
         String key = requireKey(issue);
         int year = partitionYearOf(issue);
-        Map<String, JiraIssueDTO> cachedPartition = cachedPartitionData(year);
-
-        JiraIssueDTO previous = cachedPartition.get(key);
-        IssueChangeRecord chgRecord;
-        if (previous == null) {
-            chgRecord = new CreateIssueChangeRecord(issue); // may use jiraSourceIssue
-            ensurePartitionStatsLoaded();
-            partitionStats.computeIfAbsent(year, y -> new PartitionIndexes()).addId(issueNumberOf(key));
-            fireChange(key, "create");
-        } else {
-            chgRecord = new UpdateSyncIssueChangeRecord(issue); // may use jiraSourceIssue
-            issue.annotated = previous.annotated;
-            fireChange(key, "update");
+        ensurePartitionStatsLoaded();
+        boolean created;
+        synchronized (this) {
+            created = partition(year).write(issueByKey -> {
+                JiraIssueDTO previous = issueByKey.get(key);
+                IssueChangeRecord chgRecord;
+                if (previous == null) {
+                    chgRecord = new CreateIssueChangeRecord(issue); // may use jiraSourceIssue
+                } else {
+                    chgRecord = new UpdateSyncIssueChangeRecord(issue); // may use jiraSourceIssue
+                    issue.annotated = previous.annotated;
+                }
+                appendChange(year, chgRecord);
+                issueByKey.put(key, issue);
+                return previous == null;
+            });
+            if (created) {
+                partitionStats.computeIfAbsent(year, y -> new PartitionIndexes()).addId(issueNumberOf(key));
+            }
         }
-        appendChange(year, chgRecord);
-        cachedPartition.put(key, issue);
+        fireChange(key, created ? "create" : "update");
     }
 
     public boolean exists(String key) {
@@ -187,7 +194,7 @@ public class JiraIssueRepository {
         Integer number = issueNumberOf(key);
         if (number == null) {
             for (int year : findAllPartitionYears()) {
-                JiraIssueDTO found = cachedPartitionData(year).get(key);
+                JiraIssueDTO found = partition(year).get(key);
                 if (found != null) {
                     return found;
                 }
@@ -200,7 +207,7 @@ public class JiraIssueRepository {
             if (stats.minId == null || stats.maxId == null || number < stats.minId || number > stats.maxId) {
                 continue;
             }
-            JiraIssueDTO found = cachedPartitionData(entry.getKey()).get(key);
+            JiraIssueDTO found = partition(entry.getKey()).get(key);
             if (found != null) {
                 return found;
             }
@@ -222,7 +229,7 @@ public class JiraIssueRepository {
     public List<String> findAllKeys() {
         List<String> keys = new ArrayList<>();
         for (int year : findAllPartitionYears()) {
-            keys.addAll(cachedPartitionData(year).keySet());
+            keys.addAll(partition(year).keys());
         }
         return keys;
     }
@@ -231,7 +238,7 @@ public class JiraIssueRepository {
     public List<JiraIssueDTO> findAll() {
         List<JiraIssueDTO> all = new ArrayList<>();
         for (int year : findAllPartitionYears()) {
-            all.addAll(cachedPartitionData(year).values());
+            all.addAll(partition(year).values());
         }
         return all;
     }
@@ -255,7 +262,13 @@ public class JiraIssueRepository {
 
     /** Loads {@link #partitionStats} from {@value #STATS_FILE} on first call, or recomputes and persists it
      * from the partitions on disk when the file is missing/unreadable. */
-    private synchronized void ensurePartitionStatsLoaded() {
+    private void ensurePartitionStatsLoaded() {
+        if (!partitionStatsLoaded) {
+            loadPartitionStats();
+        }
+    }
+
+    private synchronized void loadPartitionStats() {
         if (partitionStatsLoaded) {
             return;
         }
@@ -277,7 +290,7 @@ public class JiraIssueRepository {
 
     private PartitionIndexes recomputePartitionStats(int year) {
         PartitionIndexes stats = new PartitionIndexes();
-        for (JiraIssueDTO issue : cachedPartitionData(year).values()) {
+        for (JiraIssueDTO issue : partition(year).values()) {
             stats.addId(issueNumberOf(issue.key));
         }
         return stats;
@@ -314,16 +327,17 @@ public class JiraIssueRepository {
     /** Folds the pending changes log into a fresh compacted snapshot, then clears the changes log
      * and re-persists the partition stats (see {@value #STATS_FILE}). */
     public void compact(int year) {
-        writeSnapshot(year, cachedPartitionData(year).values());
-        clearChangesFile(year);
-        ensurePartitionStatsLoaded();
-        partitionStats.put(year, recomputePartitionStats(year));
-        writePartitionStatsFile();
+        partition(year).compact();
+        updatePartitionStats(year);
     }
 
     public void compactAll() {
         for (int year : findAllPartitionYears()) {
-            compact(year);
+            try {
+                compact(year);
+            } catch (Exception ex) {
+                log.error("Failed to compact partition {}, continuing with the others", partitionDirName(year), ex);
+            }
         }
     }
 
@@ -339,22 +353,25 @@ public class JiraIssueRepository {
     /** Applies {@link #recompact} to every partition currently present on disk. */
     public void recompactAll() {
         for (int year : findAllPartitionYears()) {
-            recompactPartition(year);
+            try {
+                recompactPartition(year);
+            } catch (Exception ex) {
+                log.error("Failed to recompact partition {}, continuing with the others", partitionDirName(year), ex);
+            }
         }
     }
 
     private void recompactPartition(int year) {
-        Map<String, JiraIssueDTO> reloaded = readPartitionFromDisk(year);
-        partitionCache.put(year, reloaded);
-        writeSnapshot(year, reloaded.values());
-        clearChangesFile(year);
+        partition(year).recompact();
+        updatePartitionStats(year);
+    }
+
+    private void updatePartitionStats(int year) {
         ensurePartitionStatsLoaded();
-        PartitionIndexes stats = new PartitionIndexes();
-        for (JiraIssueDTO issue : reloaded.values()) {
-            stats.addId(issueNumberOf(issue.key));
+        synchronized (this) {
+            partitionStats.put(year, recomputePartitionStats(year));
+            writePartitionStatsFile();
         }
-        partitionStats.put(year, stats);
-        writePartitionStatsFile();
     }
 
     private void clearChangesFile(int year) {
@@ -367,8 +384,7 @@ public class JiraIssueRepository {
 
     /** Used by the legacy flat-file migration to seed a partition's compacted snapshot directly. */
     void importSnapshot(int year, Collection<JiraIssueDTO> issues) {
-        writeSnapshot(year, issues);
-        partitionCache.remove(year);
+        partition(year).importSnapshot(issues);
     }
 
     public static int partitionYearOf(JiraIssueDTO issue) {
@@ -391,8 +407,11 @@ public class JiraIssueRepository {
         return key;
     }
 
-    private Map<String, JiraIssueDTO> cachedPartitionData(int year) {
-        return partitionCache.computeIfAbsent(year, this::readPartitionFromDisk);
+    private LockedPartition<String, JiraIssueDTO> partition(int year) {
+        return partitions.computeIfAbsent(year, y -> new LockedPartition<>(
+                () -> readPartitionFromDisk(y),
+                issues -> writeSnapshot(y, issues),
+                () -> clearChangesFile(y)));
     }
 
     private Map<String, JiraIssueDTO> readPartitionFromDisk(int year) {
@@ -401,8 +420,9 @@ public class JiraIssueRepository {
         try {
             readSnapshot(year, result);
         } catch(Exception ex) {
-            log.error("Failed to read issue snapshot for partition year=" + year, ex);
-            // throw new RuntimeException("Failed to read issue snapshot for partition year=" + year, ex);
+            // never cache a partial partition: compaction would overwrite the snapshot with it
+            throw new RuntimeException("Failed to read issue snapshot "
+                    + YearPartitionUtils.snapshotFile(baseDir, year) + " of partition " + partitionDirName(year), ex);
         }
         replayChanges(year, result);
         int millis = (int) (System.currentTimeMillis() - startMillis);
@@ -509,8 +529,10 @@ public class JiraIssueRepository {
                 try {
                     rec = mapper.readValue(line, IssueChangeRecord.class);
                 } catch(Exception ex) {
-                    log.error("FATAL ... failed to reload change log for JiraIssue, ignore, no rethrow!! line:\n" + line + "\n", ex);
-                    continue; // ignore no rethrow!
+                    log.error("Failed to reload a change of " + file + ", keeping it in "
+                            + RejectedChangeLines.REJECTED_FILE + ", line:\n" + line + "\n", ex);
+                    RejectedChangeLines.keep(file, line);
+                    continue;
                 }
                 if (rec instanceof CreateIssueChangeRecord chg) {
                     JiraIssueDTO newData = chg.data;
@@ -552,7 +574,7 @@ public class JiraIssueRepository {
     }
 
     private void appendChange(int year, IssueChangeRecord chgRecord) {
-        YearPartitionUtils.appendChangeLine(mapper, baseDir, year, chgRecord, changeFileLock, chgRecord.key());
+        YearPartitionUtils.appendChangeLine(mapper, baseDir, year, chgRecord, chgRecord.key());
     }
 
     private void writeSnapshot(int year, Collection<JiraIssueDTO> issues) {
@@ -583,15 +605,13 @@ public class JiraIssueRepository {
     }
 
     protected void scanYearIssues(int year, BiConsumer<Integer,JiraIssueDTO> callback) {
-        Map<String, JiraIssueDTO> issueByKey = cachedPartitionData(year);
-        for (JiraIssueDTO issue : issueByKey.values()) {
+        for (JiraIssueDTO issue : partition(year).values()) {
             callback.accept(year, issue);
         }
     }
 
     protected void scanYearIssues(int year, Consumer<JiraIssueDTO> callback) {
-        Map<String, JiraIssueDTO> issueByKey = cachedPartitionData(year);
-        for (JiraIssueDTO issue : issueByKey.values()) {
+        for (JiraIssueDTO issue : partition(year).values()) {
             callback.accept(issue);
         }
     }
@@ -612,8 +632,7 @@ public class JiraIssueRepository {
         List<Integer> partitions = findPartitionYearBetween(fromYear, toYear);
         for (int i = partitions.size() - 1; i >= 0; i--) {
             int year = partitions.get(i);
-            Map<String, JiraIssueDTO> issueByKey = cachedPartitionData(year);
-            for (JiraIssueDTO issue : issueByKey.values()) {
+            for (JiraIssueDTO issue : partition(year).values()) {
                 if (!callback.accept(year, issue)) {
                     return;
                 }
@@ -623,19 +642,31 @@ public class JiraIssueRepository {
 
 
     public void putAnnotation(String key, IssueExtraFieldsDTO annotated) {
-        JiraIssueDTO issue = getByKey(key); // point to cached partition data... updating => update cache!
-        issue.setAnnotated(annotated);
-        int year = partitionYearOf(issue);
-        appendChange(year, new UpdateAnnotationSyncIssueChangeRecord(key, annotated));
-        fireChange(key, "updateAnnotation");
+        replaceAnnotation(key, "updateAnnotation", issue -> issue.annotated = annotated,
+                issue -> new UpdateAnnotationSyncIssueChangeRecord(key, issue.annotated));
+    }
+
+    /** Atomically modifies the annotation of an issue (created if absent). {@code mutator} receives a
+     * private copy, and may be called again in case of a concurrent change. */
+    public void mutateAnnotation(String key, Consumer<IssueExtraFieldsDTO> mutator) {
+        replaceAnnotation(key, "updateAnnotation", issue -> mutator.accept(issue.annotatedOrCreate()),
+                issue -> new UpdateAnnotationSyncIssueChangeRecord(key, issue.annotated));
     }
 
     public void removeAnnotation(String key) {
-        JiraIssueDTO issue = getByKey(key); // point to cached partition data... updating => update cache!
-        issue.setAnnotated(null);
-        int year = partitionYearOf(issue);
-        appendChange(year, new RemoveAnnotationSyncIssueChangeRecord(key));
-        fireChange(key, "removeAnnotation");
+        replaceAnnotation(key, "removeAnnotation", issue -> issue.annotated = null,
+                issue -> new RemoveAnnotationSyncIssueChangeRecord(key));
+    }
+
+    private void replaceAnnotation(String key, String changeType, Consumer<JiraIssueDTO> change,
+            Function<JiraIssueDTO, IssueChangeRecord> toChangeRecord) {
+        int year = partitionYearOf(getByKey(key));
+        partition(year).replace(key, current -> {
+            JiraIssueDTO copy = mapper.readValue(mapper.writeValueAsString(current), JiraIssueDTO.class);
+            change.accept(copy);
+            return copy;
+        }, updated -> appendChange(year, toChangeRecord.apply(updated)));
+        fireChange(key, changeType);
     }
 
 }

@@ -9,6 +9,8 @@ import fr.an.projectanalysis.github.rest.dtos.GitHubPullRequestExtraFieldsDTO;
 import fr.an.projectanalysis.github.rest.dtos.YearCountDTO;
 import fr.an.projectanalysis.service.GithubPRChange;
 import fr.an.projectanalysis.service.RecentChangeLogService;
+import fr.an.projectanalysis.util.LockedPartition;
+import fr.an.projectanalysis.util.RejectedChangeLines;
 import fr.an.projectanalysis.util.YearPartitionUtils;
 import jakarta.annotation.Nonnull;
 import lombok.AllArgsConstructor;
@@ -60,13 +62,12 @@ public class GitHubPullRequestRepository {
      * which should not feed the live "recent activity" feed. */
     private final RecentChangeLogService changeLogService;
 
-    private final Object changeFileLock = new Object();
-
     /** partition year -> (PR number -> current PR), lazily loaded from disk and kept up to date. */
-    private final Map<Integer, Map<Integer, GitHubPullRequestDTO>> partitionCache = new ConcurrentHashMap<>();
+    private final Map<Integer, LockedPartition<Integer, GitHubPullRequestDTO>> partitions = new ConcurrentHashMap<>();
 
     /** partition year -> PR count/min/max number, loaded from {@value #STATS_FILE} (or recomputed if missing)
-     * on first access, kept up to date incrementally as PRs are created, and re-persisted on compact/recompact. */
+     * on first access, kept up to date incrementally as PRs are created, and re-persisted on compact/recompact.
+     * Updated under the lock on {@code this}, which must be taken before any partition lock, never after. */
     private final Map<Integer, PartitionIndexes> partitionStats = new ConcurrentHashMap<>();
     private volatile boolean partitionStatsLoaded = false;
 
@@ -134,22 +135,27 @@ public class GitHubPullRequestRepository {
     public void save(GitHubPullRequestDTO pr) {
         int number = requireNumber(pr);
         int year = partitionYearOf(pr);
-        Map<Integer, GitHubPullRequestDTO> cachedPartition = cachedPartitionData(year);
-
-        GitHubPullRequestDTO previous = cachedPartition.get(number);
-        PullRequestChangeRecord chgRecord;
-        if (previous == null) {
-            chgRecord = new CreatePullRequestChangeRecord(pr);
-            ensurePartitionStatsLoaded();
-            partitionStats.computeIfAbsent(year, y -> new PartitionIndexes()).addId(number);
-            fireChange(number, "create");
-        } else {
-            pr.annotated = previous.annotated;
-            chgRecord = new UpdatePullRequestChangeRecord(pr);
-            fireChange(number, "update");
+        ensurePartitionStatsLoaded();
+        boolean created;
+        synchronized (this) {
+            created = partition(year).write(prByNumber -> {
+                GitHubPullRequestDTO previous = prByNumber.get(number);
+                PullRequestChangeRecord chgRecord;
+                if (previous == null) {
+                    chgRecord = new CreatePullRequestChangeRecord(pr);
+                } else {
+                    pr.annotated = previous.annotated;
+                    chgRecord = new UpdatePullRequestChangeRecord(pr);
+                }
+                appendChange(year, chgRecord);
+                prByNumber.put(number, pr);
+                return previous == null;
+            });
+            if (created) {
+                partitionStats.computeIfAbsent(year, y -> new PartitionIndexes()).addId(number);
+            }
         }
-        appendChange(year, chgRecord);
-        cachedPartition.put(number, pr);
+        fireChange(number, created ? "create" : "update");
     }
 
     public boolean exists(int number) {
@@ -168,7 +174,7 @@ public class GitHubPullRequestRepository {
             if (stats.minId == null || stats.maxId == null || number < stats.minId || number > stats.maxId) {
                 continue;
             }
-            GitHubPullRequestDTO found = cachedPartitionData(entry.getKey()).get(number);
+            GitHubPullRequestDTO found = partition(entry.getKey()).get(number);
             if (found != null) {
                 return found;
             }
@@ -190,7 +196,7 @@ public class GitHubPullRequestRepository {
     public List<Integer> findAllNumbers() {
         List<Integer> numbers = new ArrayList<>();
         for (int year : findAllPartitionYears()) {
-            numbers.addAll(cachedPartitionData(year).keySet());
+            numbers.addAll(partition(year).keys());
         }
         return numbers;
     }
@@ -199,7 +205,7 @@ public class GitHubPullRequestRepository {
     public List<GitHubPullRequestDTO> findAll() {
         List<GitHubPullRequestDTO> all = new ArrayList<>();
         for (int year : findAllPartitionYears()) {
-            all.addAll(cachedPartitionData(year).values());
+            all.addAll(partition(year).values());
         }
         return all;
     }
@@ -213,7 +219,7 @@ public class GitHubPullRequestRepository {
     public Map<Integer, Instant> listAllPRNumberWithUpdateTime() {
         Map<Integer, Instant> res = new LinkedHashMap<>();
         for (int year : findAllPartitionYears()) {
-            for (GitHubPullRequestDTO pr : cachedPartitionData(year).values()) {
+            for (GitHubPullRequestDTO pr : partition(year).values()) {
                 res.put(pr.number, parseInstantOrNull(pr.updatedAt));
             }
         }
@@ -234,7 +240,7 @@ public class GitHubPullRequestRepository {
     /** Streams every PR whose "created_year" partition falls within [fromYear, toYear] to the callback. */
     public void scanPullRequests(int fromYear, int toYear, BiConsumer<Integer, GitHubPullRequestDTO> callback) {
         for (int year : findPartitionYearBetween(fromYear, toYear)) {
-            for (GitHubPullRequestDTO pr : cachedPartitionData(year).values()) {
+            for (GitHubPullRequestDTO pr : partition(year).values()) {
                 callback.accept(year, pr);
             }
         }
@@ -256,7 +262,7 @@ public class GitHubPullRequestRepository {
         List<Integer> partitions = findPartitionYearBetween(fromYear, toYear);
         for (int i = partitions.size() - 1; i >= 0; i--) {
             int year = partitions.get(i);
-            for (GitHubPullRequestDTO pr : cachedPartitionData(year).values()) {
+            for (GitHubPullRequestDTO pr : partition(year).values()) {
                 if (!callback.accept(year, pr)) {
                     return;
                 }
@@ -267,7 +273,7 @@ public class GitHubPullRequestRepository {
     /** Lists the PRs in a single "created_year" partition matching the given filter. */
     public List<GitHubPullRequestDTO> findByPartitionYear(int year, Predicate<GitHubPullRequestDTO> filter) {
         List<GitHubPullRequestDTO> result = new ArrayList<>();
-        for (GitHubPullRequestDTO pr : cachedPartitionData(year).values()) {
+        for (GitHubPullRequestDTO pr : partition(year).values()) {
             if (filter == null || filter.test(pr)) {
                 result.add(pr);
             }
@@ -294,7 +300,13 @@ public class GitHubPullRequestRepository {
 
     /** Loads {@link #partitionStats} from {@value #STATS_FILE} on first call, or recomputes and persists it
      * from the partitions on disk when the file is missing/unreadable. */
-    private synchronized void ensurePartitionStatsLoaded() {
+    private void ensurePartitionStatsLoaded() {
+        if (!partitionStatsLoaded) {
+            loadPartitionStats();
+        }
+    }
+
+    private synchronized void loadPartitionStats() {
         if (partitionStatsLoaded) {
             return;
         }
@@ -320,7 +332,7 @@ public class GitHubPullRequestRepository {
 
     private PartitionIndexes recomputePartitionStats(int year) {
         PartitionIndexes stats = new PartitionIndexes();
-        for (GitHubPullRequestDTO pr : cachedPartitionData(year).values()) {
+        for (GitHubPullRequestDTO pr : partition(year).values()) {
             stats.addId(pr.number);
         }
         return stats;
@@ -338,11 +350,15 @@ public class GitHubPullRequestRepository {
         }
     }
 
+    /** Atomically modifies a pull request. {@code updateCallback} receives a private copy, and may be
+     * called again in case of a concurrent change. */
     public void mutateIssue(int number, Consumer<GitHubPullRequestDTO> updateCallback) {
-        GitHubPullRequestDTO pr = getByNumber(number); // points to cached partition data... updating => update cache!
-        updateCallback.accept(pr);
-        int year = partitionYearOf(pr);
-        appendChange(year, new UpdatePullRequestChangeRecord(pr));
+        int year = partitionYearOf(getByNumber(number));
+        partition(year).replace(number, current -> {
+            GitHubPullRequestDTO copy = mapper.readValue(mapper.writeValueAsString(current), GitHubPullRequestDTO.class);
+            updateCallback.accept(copy);
+            return copy;
+        }, updated -> appendChange(year, new UpdatePullRequestChangeRecord(updated)));
         fireChange(number, "update");
     }
 
@@ -350,16 +366,17 @@ public class GitHubPullRequestRepository {
     /** Folds the pending changes log into a fresh compacted snapshot, then clears the changes log
      * and re-persists the partition stats (see {@value #STATS_FILE}). */
     public void compact(int year) {
-        writeSnapshot(year, cachedPartitionData(year).values());
-        clearChangesFile(year);
-        ensurePartitionStatsLoaded();
-        partitionStats.put(year, recomputePartitionStats(year));
-        writePartitionStatsFile();
+        partition(year).compact();
+        updatePartitionStats(year);
     }
 
     public void compactAll() {
         for (int year : findAllPartitionYears()) {
-            compact(year);
+            try {
+                compact(year);
+            } catch (Exception ex) {
+                log.error("Failed to compact partition {}, continuing with the others", partitionDirName(year), ex);
+            }
         }
     }
 
@@ -369,22 +386,25 @@ public class GitHubPullRequestRepository {
      * re-persists the partition stats (see {@value #STATS_FILE}).
      */
     public void recompact(int year) {
-        Map<Integer, GitHubPullRequestDTO> reloaded = readPartitionFromDisk(year);
-        partitionCache.put(year, reloaded);
-        writeSnapshot(year, reloaded.values());
-        clearChangesFile(year);
+        partition(year).recompact();
+        updatePartitionStats(year);
+    }
+
+    private void updatePartitionStats(int year) {
         ensurePartitionStatsLoaded();
-        PartitionIndexes stats = new PartitionIndexes();
-        for (GitHubPullRequestDTO pr : reloaded.values()) {
-            stats.addId(pr.number);
+        synchronized (this) {
+            partitionStats.put(year, recomputePartitionStats(year));
+            writePartitionStatsFile();
         }
-        partitionStats.put(year, stats);
-        writePartitionStatsFile();
     }
 
     public void recompactAll() {
         for (int year : findAllPartitionYears()) {
-            recompact(year);
+            try {
+                recompact(year);
+            } catch (Exception ex) {
+                log.error("Failed to recompact partition {}, continuing with the others", partitionDirName(year), ex);
+            }
         }
     }
 
@@ -415,8 +435,11 @@ public class GitHubPullRequestRepository {
         return pr.number;
     }
 
-    private Map<Integer, GitHubPullRequestDTO> cachedPartitionData(int year) {
-        return partitionCache.computeIfAbsent(year, this::readPartitionFromDisk);
+    private LockedPartition<Integer, GitHubPullRequestDTO> partition(int year) {
+        return partitions.computeIfAbsent(year, y -> new LockedPartition<>(
+                () -> readPartitionFromDisk(y),
+                prs -> writeSnapshot(y, prs),
+                () -> clearChangesFile(y)));
     }
 
     private Map<Integer, GitHubPullRequestDTO> readPartitionFromDisk(int year) {
@@ -424,7 +447,9 @@ public class GitHubPullRequestRepository {
         try {
             readSnapshot(year, result);
         } catch (Exception ex) {
-            log.error("Failed to read pull request snapshot for partition year=" + year, ex);
+            // never cache a partial partition: compaction would overwrite the snapshot with it
+            throw new RuntimeException("Failed to read pull request snapshot "
+                    + YearPartitionUtils.snapshotFile(baseDir, year) + " of partition " + partitionDirName(year), ex);
         }
         replayChanges(year, result);
         return result;
@@ -512,8 +537,10 @@ public class GitHubPullRequestRepository {
                 try {
                     rec = mapper.readValue(line, PullRequestChangeRecord.class);
                 } catch(Exception ex) {
-                    log.error("FATAL ... failed to reload change log for PullRequest, ignore, no rethrow!! line:\n" + line + "\n", ex);
-                    continue; // ignore no rethrow!
+                    log.error("Failed to reload a change of " + file + ", keeping it in "
+                            + RejectedChangeLines.REJECTED_FILE + ", line:\n" + line + "\n", ex);
+                    RejectedChangeLines.keep(file, line);
+                    continue;
                 }
                 if (rec instanceof CreatePullRequestChangeRecord chg) {
                     prByNumber.put(chg.data.number, chg.data);
@@ -539,7 +566,7 @@ public class GitHubPullRequestRepository {
     }
 
     private void appendChange(int year, PullRequestChangeRecord chgRecord) {
-        YearPartitionUtils.appendChangeLine(mapper, baseDir, year, chgRecord, changeFileLock, "#" + chgRecord.number());
+        YearPartitionUtils.appendChangeLine(mapper, baseDir, year, chgRecord, "#" + chgRecord.number());
     }
 
     private void writeSnapshot(int year, Collection<GitHubPullRequestDTO> prs) {
