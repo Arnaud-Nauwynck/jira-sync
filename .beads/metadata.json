@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "jira_sync",
+  "project_id": "e604d2f0-2aad-4a25-b1df-26ac68241807"
+}
