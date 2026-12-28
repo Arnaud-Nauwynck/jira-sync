@@ -16,6 +16,9 @@
         <button type="button" class="btn btn-sm btn-primary" (click)="save()" [disabled]="saving()">
           {{ saving() ? 'Saving...' : 'Save' }}
         </button>
+        @if (saveError()) {
+          <span class="text-danger ms-2" role="alert">{{ saveError() }}</span>
+        }
       </div>
     } @else {
       @if (message?.annotated?.personalInterrestComment) {
