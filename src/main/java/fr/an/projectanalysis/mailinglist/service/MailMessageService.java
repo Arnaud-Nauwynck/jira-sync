@@ -157,8 +157,7 @@ public class MailMessageService {
         List<MailMessageDTO> matched = queryMessages(messageCriteria, limit);
         List<MailMessageIdAndLastUpdateTimeDTO> res = new ArrayList<>(matched.size());
         for (MailMessageDTO msg : matched) {
-            long time = (msg.date != null) ? msg.date.toInstant().toEpochMilli() : 0L;
-            res.add(new MailMessageIdAndLastUpdateTimeDTO(msg.id(), time));
+            res.add(new MailMessageIdAndLastUpdateTimeDTO(msg.id(), msg.getVersion()));
         }
         return res;
     }

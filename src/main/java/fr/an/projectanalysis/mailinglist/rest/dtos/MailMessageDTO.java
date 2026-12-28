@@ -1,6 +1,8 @@
 package fr.an.projectanalysis.mailinglist.rest.dtos;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import fr.an.projectanalysis.util.EntityVersion;
 import lombok.Data;
 
 import java.time.OffsetDateTime;
@@ -57,6 +59,12 @@ public class MailMessageDTO {
 
     /** Extra data not coming from the source mailing-list archive; not set by the mapper. */
     public MailMessageExtraFieldsDTO annotated;
+
+    /** Opaque version: changes when the source message or its annotations change; see {@link EntityVersion}. */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getVersion() {
+        return EntityVersion.of(String.valueOf(date), annotated);
+    }
 
     public MailMessageExtraFieldsDTO annotatedOrCreate() {
         if (annotated == null) {

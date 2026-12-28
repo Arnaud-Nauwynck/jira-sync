@@ -28,7 +28,7 @@ public class JiraAnalysisBatchService {
     private final int parallelism;
 
     public JiraAnalysisBatchService(JiraAnalysisLauncher jiraAnalysisLauncher, JiraIssueRepository jiraIssueRepository,
-            @Value("${jira.analysis.parallelism:15}") int parallelism) {
+            @Value("${jira.analysis.parallelism:10}") int parallelism) {
         this.parallelism = parallelism;
         this.jiraIssueRepository = jiraIssueRepository;
         this.jiraAnalysisLauncher = jiraAnalysisLauncher;

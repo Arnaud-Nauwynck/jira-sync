@@ -1,6 +1,7 @@
-import { Component, DestroyRef, OnInit, inject, signal, viewChild } from '@angular/core';
+import { Component, OnInit, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
+import { EMPTY, Subject, catchError, switchMap } from 'rxjs';
 import { MailMessageCriteriaDTO, MailMessageDTO } from '../../rest';
 import { MailMessagesDataService } from './mail-messages-data.service';
 import { MailMessageView } from '../mail-message-view/mail-message-view';
@@ -58,13 +59,30 @@ export class MailMessageSearchPage implements OnInit {
   // Error of the last failed search, displayed next to the "Search" button, or '' when the last search succeeded.
   loadErrorMessage = '';
 
-  private readonly destroyRef = inject(DestroyRef);
+  // One emission per search(): switchMap drops the previous request, so an outdated response is never published.
+  private readonly searchRequests = new Subject<void>();
 
   constructor(
     readonly messagesDataService: MailMessagesDataService,
     private router: Router,
     private route: ActivatedRoute,
-  ) {}
+  ) {
+    this.searchRequests
+      .pipe(
+        switchMap(() => this.messagesDataService.query(this.criteria, this.limit).pipe(
+          // Caught on the inner query, so that a failed search does not end the stream.
+          catchError((err) => {
+            console.error('failed to search mailing-list messages', err)
+            this.loadErrorMessage = httpErrorMessage(err);
+            this.loading = false;
+            return EMPTY;
+          }))),
+        takeUntilDestroyed())
+      .subscribe(() => {
+        this.loading = false;
+        this.applyByIdAutoSelect(this.messagesDataService.messages());
+      });
+  }
 
   ngOnInit() {
     const limitParam = applyQueryParamsToCriteria(this.criteria, this.route.snapshot.queryParams, NUMERIC_CRITERIA_KEYS);
@@ -109,19 +127,7 @@ export class MailMessageSearchPage implements OnInit {
     this.loading = true;
     this.loadErrorMessage = '';
     this.publishCriteriaAsQueryParams();
-    this.messagesDataService.query(this.criteria, this.limit)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe({
-        next: () => {
-          this.loading = false;
-          this.applyByIdAutoSelect(this.messagesDataService.messages());
-        },
-        error: (err) => {
-          console.error('failed to search mailing-list messages', err)
-          this.loadErrorMessage = httpErrorMessage(err);
-          this.loading = false;
-        },
-      });
+    this.searchRequests.next();
   }
 
   /** In "by id" mode, opens the detail panel and hides the grid as soon as `results` narrows down to a

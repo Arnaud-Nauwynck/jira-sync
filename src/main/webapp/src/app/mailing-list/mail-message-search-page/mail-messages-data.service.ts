@@ -1,9 +1,7 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { Observable, map, of, switchMap, tap } from 'rxjs';
 import { MailMessageCriteriaDTO, MailMessageIdAndLastUpdateTimeDTO, MailMessagePartitionStatsDTO, MailMessageDTO, MailMessagesService, NearbyMailMessagesDTO } from '../../rest';
-import { mergeDeltaIds } from '../../utils/criteria-delta';
 import { EntityCache } from '../../utils/entity-cache';
-import { parseEpochMillis } from '../../utils/epoch-millis';
 import { extractMessageId } from '../../utils/mail-message-id';
 import { sameCriteria } from '../../utils/same-criteria';
 import { MailingListCriteria } from '../service/MailingListCriteria';
@@ -96,25 +94,24 @@ export class MailMessagesDataService {
    * Queries the messages matching the criteria: the returned (cold) Observable performs the query on
    * subscription, and updates the cached `messages` signal with the result.
    *
-   * Only what is not held yet is downloaded, which of the 3 query modes applies depending on how the
-   * criteria compares with the one that produced the currently held result:
+   * Only what is not held yet, or whose cached copy has a different server version, is downloaded:
    * - no result held yet: the full result is downloaded (see {@link queryFull});
-   * - the very same criteria+limit, re-searched: only the matching ids and their last update time are
-   *   downloaded (see {@link queryRefreshOutdated});
-   * - any other criteria: only its difference with the held result is downloaded (see {@link queryByDelta}).
+   * - otherwise: the matching ids and their versions are downloaded, and only the missing or outdated
+   *   messages are fetched (see {@link queryRefreshOutdated}). The version covers the annotations too,
+   *   so this picks up analyses or personal interests written after the message was cached, whatever the criteria.
+   *
+   * The criteria are copied at call time, not at subscription: later in-place edits do not affect this query.
    */
   query(criteria: MailMessageCriteriaDTO, limit = DEFAULT_LIMIT): Observable<MailMessageDTO[]> {
-    const previousCriteria = this.lastCriteria();
-    if (previousCriteria === undefined) {
-      return this.queryFull(criteria, limit);
+    const snapshot = structuredClone(criteria);
+    if (this.lastCriteria() === undefined) {
+      return this.queryFull(snapshot, limit);
     }
-    return this.isUpToDate(criteria, limit)
-        ? this.queryRefreshOutdated(criteria, limit)
-        : this.queryByDelta(criteria, limit, previousCriteria, this.lastLimit());
+    return this.queryRefreshOutdated(snapshot, limit);
   }
 
-  /** Forces the next query() to re-download the full result, instead of only its difference with the
-   * current one: to be called when the messages held by the server may have changed. */
+  /** Forces the next query() to re-download the full result, instead of refreshing the held one: to be
+   * called when the messages held by the server may have changed. */
   invalidateDeltaBaseline() {
     this.lastCriteria.set(undefined);
   }
@@ -145,12 +142,11 @@ export class MailMessagesDataService {
   }
 
   /**
-   * Re-runs the search that produced the currently held result, unchanged: only the matching ids, each
-   * with the last update time of its message, are downloaded, and only the messages that are not
-   * cached yet (newly matching ones), or whose cached copy is older than the server one, are fetched.
+   * Runs the search again: only the matching ids, each with the version of its message, are
+   * downloaded, and only the messages that are not cached yet, or whose cached copy has another
+   * version, are fetched.
    *
-   * Nothing but the id+time list therefore travels over the wire when nothing changed server-side,
-   * and, unlike the delta query, the criteria is scanned once instead of twice by the server.
+   * Nothing but the id+version list travels over the wire when nothing changed server-side.
    *
    * The server returns each id in its "{yyyy-MM-dd}-{messageId}" display form (see
    * {@code MailMessageDTO#id()}); it is normalized back to the plain Message-ID right away, since
@@ -169,44 +165,10 @@ export class MailMessagesDataService {
         map((ids) => this.publishResult(ids, criteria, limit)));
   }
 
-  /** True when the message is not cached yet, or its cached copy is not the last updated one of the server. */
-  private isOutdated(idAndTime: MailMessageIdAndLastUpdateTimeDTO): boolean {
-    const cached = this.cache.get(extractMessageId(idAndTime.id!));
-    return cached === undefined || parseEpochMillis(cached.date) !== (idAndTime.t ?? 0);
-  }
-
-  /**
-   * Downloads only the difference between the new criteria and the previous one: the server returns
-   * the ids matched by only one of them ("left" being the new criteria, "right" the previous one),
-   * which is enough to rebuild the new result ids from the previous ones, and only the messages still
-   * missing from the cache are then fetched.
-   *
-   * The right side is queried back with the very limit that produced the currently held ids, so that
-   * the server truncates it exactly as it did then, and the comparison stays exact even when the new
-   * search uses a different limit.
-   *
-   * The server returns each id in its "{yyyy-MM-dd}-{messageId}" display form (see
-   * {@code MailMessageDTO#id()}); both sides are normalized back to the plain Message-ID before
-   * merging, since that is what `resultIds` and the cache are keyed by.
-   */
-  private queryByDelta(criteria: MailMessageCriteriaDTO, limit: number,
-      previousCriteria: MailMessageCriteriaDTO, previousLimit: number): Observable<MailMessageDTO[]> {
-    return this.mailMessagesService.compareQueryIds({
-        leftCriteria: criteria, leftLimit: limit,
-        rightCriteria: previousCriteria, rightLimit: previousLimit,
-        fillCommonIds: false })
-      .pipe(
-        switchMap((compared) => {
-          const normalized = {
-            leftOnlyIds: (compared.leftOnlyIds ?? []).map(extractMessageId),
-            rightOnlyIds: (compared.rightOnlyIds ?? []).map(extractMessageId),
-          };
-          const ids = mergeDeltaIds(this.resultIds(), normalized);
-          const missingIds = this.cache.missingIds(ids);
-          return (missingIds.length === 0) ? of(ids)
-              : this.fetchIntoCache(missingIds).pipe(map(() => ids));
-        }),
-        map((ids) => this.publishResult(ids, criteria, limit)));
+  /** True when the message is not cached yet, or its cached copy has another server version. */
+  private isOutdated(idAndVersion: MailMessageIdAndLastUpdateTimeDTO): boolean {
+    const cached = this.cache.get(extractMessageId(idAndVersion.id!));
+    return cached === undefined || cached.version !== idAndVersion.version;
   }
 
   /** Fetches the messages having the given Message-IDs from the server, into the cache. */
@@ -229,7 +191,7 @@ export class MailMessagesDataService {
     });
     matchingIds.sort((left, right) => timeOf(this.cache.get(right)) - timeOf(this.cache.get(left)));
     this.resultIds.set(matchingIds);
-    this.lastCriteria.set(structuredClone(criteria));
+    this.lastCriteria.set(criteria); // already a snapshot, see query()
     this.lastLimit.set(limit);
     return this.messages();
   }

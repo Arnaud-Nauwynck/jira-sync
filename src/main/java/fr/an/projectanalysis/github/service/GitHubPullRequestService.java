@@ -16,7 +16,6 @@ import fr.an.projectanalysis.rest.dtos.GithubUserActivityStatsDTO;
 import fr.an.projectanalysis.util.CompareIdsUtils;
 import fr.an.projectanalysis.util.CompareIdsUtils.CompareIdsResult;
 import fr.an.projectanalysis.util.CritUtils;
-import fr.an.projectanalysis.util.DateTimeUtils;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -166,7 +165,7 @@ public class GitHubPullRequestService {
         List<GitHubPullRequestDTO> matched = queryPullRequests(criteria, limit);
         List<GitHubPrIdAndLastUpdateTimeDTO> res = new ArrayList<>(matched.size());
         for (GitHubPullRequestDTO pr : matched) {
-            res.add(new GitHubPrIdAndLastUpdateTimeDTO(pr.number, DateTimeUtils.toEpochMillisOr0(pr.updatedAt)));
+            res.add(new GitHubPrIdAndLastUpdateTimeDTO(pr.number, pr.getVersion()));
         }
         return res;
     }

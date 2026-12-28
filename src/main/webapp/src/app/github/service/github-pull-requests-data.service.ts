@@ -6,9 +6,7 @@ import { GitHubPrIdAndLastUpdateTimeDTO } from '../../rest';
 import { GitHubPrPartitionStatsDTO } from '../../rest';
 import { GitHubPullRequestDTO } from '../../rest';
 import { NearbyGitHubPullRequestsDTO } from '../../rest';
-import { mergeDeltaIds } from '../../utils/criteria-delta';
 import { EntityCache } from '../../utils/entity-cache';
-import { parseEpochMillis } from '../../utils/epoch-millis';
 import { sameCriteria } from '../../utils/same-criteria';
 import { GithubPrCriteria } from './GithubPrCriteria';
 
@@ -98,25 +96,24 @@ export class GithubPullRequestsDataService {
    * Queries the PRs matching the criteria: the returned (cold) Observable performs the query on
    * subscription, and updates the cached `pullRequests` signal with the result.
    *
-   * Only what is not held yet is downloaded, which of the 3 query modes applies depending on how the
-   * criteria compares with the one that produced the currently held result:
+   * Only what is not held yet, or whose cached copy has a different server version, is downloaded:
    * - no result held yet: the full result is downloaded (see {@link queryFull});
-   * - the very same criteria+limit, re-searched: only the matching numbers and their last update time
-   *   are downloaded (see {@link queryRefreshOutdated});
-   * - any other criteria: only its difference with the held result is downloaded (see {@link queryByDelta}).
+   * - otherwise: the matching numbers and their versions are downloaded, and only the missing or outdated
+   *   pull requests are fetched (see {@link queryRefreshOutdated}). The version covers the annotations too,
+   *   so this picks up analyses or personal interests written after the pull request was cached, whatever the criteria.
+   *
+   * The criteria are copied at call time, not at subscription: later in-place edits do not affect this query.
    */
   query(criteria: GitHubPrCriteriaDTO, limit = DEFAULT_LIMIT): Observable<GitHubPullRequestDTO[]> {
-    const previousCriteria = this.lastCriteria();
-    if (previousCriteria === undefined) {
-      return this.queryFull(criteria, limit);
+    const snapshot = structuredClone(criteria);
+    if (this.lastCriteria() === undefined) {
+      return this.queryFull(snapshot, limit);
     }
-    return this.isUpToDate(criteria, limit)
-        ? this.queryRefreshOutdated(criteria, limit)
-        : this.queryByDelta(criteria, limit, previousCriteria, this.lastLimit());
+    return this.queryRefreshOutdated(snapshot, limit);
   }
 
-  /** Forces the next query() to re-download the full result, instead of only its difference with the
-   * current one: to be called when the pull requests held by the server may have changed. */
+  /** Forces the next query() to re-download the full result, instead of refreshing the held one: to be
+   * called when the pull requests held by the server may have changed. */
   invalidateDeltaBaseline() {
     this.lastCriteria.set(undefined);
   }
@@ -147,13 +144,11 @@ export class GithubPullRequestsDataService {
   }
 
   /**
-   * Re-runs the search that produced the currently held result, unchanged: only the matching numbers,
-   * each with the last update time of its pull request, are downloaded, and only the pull requests
-   * that are not cached yet (newly matching ones), or whose cached copy is older than the server one,
-   * are fetched.
+   * Runs the search again: only the matching numbers, each with the version of its pull request, are
+   * downloaded, and only the pull requests that are not cached yet, or whose cached copy has another
+   * version, are fetched.
    *
-   * Nothing but the number+time list therefore travels over the wire when nothing changed server-side,
-   * and, unlike the delta query, the criteria is scanned once instead of twice by the server.
+   * Nothing but the number+version list travels over the wire when nothing changed server-side.
    */
   private queryRefreshOutdated(criteria: GitHubPrCriteriaDTO, limit: number): Observable<GitHubPullRequestDTO[]> {
     return this.gitHubPullRequestsService.queryPullRequestIdAndLastUpdateTimes({ criteria, limit })
@@ -168,36 +163,10 @@ export class GithubPullRequestsDataService {
         map((ids) => this.publishResult(ids, criteria, limit)));
   }
 
-  /** True when the pull request is not cached yet, or its cached copy is not the last updated one of the server. */
-  private isOutdated(idAndTime: GitHubPrIdAndLastUpdateTimeDTO): boolean {
-    const cached = this.cache.get(idAndTime.id!);
-    return cached === undefined || parseEpochMillis(cached.updatedAt) !== (idAndTime.t ?? 0);
-  }
-
-  /**
-   * Downloads only the difference between the new criteria and the previous one: the server returns
-   * the numbers matched by only one of them ("left" being the new criteria, "right" the previous one),
-   * which is enough to rebuild the new result numbers from the previous ones, and only the pull
-   * requests still missing from the cache are then fetched.
-   *
-   * The right side is queried back with the very limit that produced the currently held numbers, so
-   * that the server truncates it exactly as it did then, and the comparison stays exact even when the
-   * new search uses a different limit.
-   */
-  private queryByDelta(criteria: GitHubPrCriteriaDTO, limit: number,
-      previousCriteria: GitHubPrCriteriaDTO, previousLimit: number): Observable<GitHubPullRequestDTO[]> {
-    return this.gitHubPullRequestsService.compareQueryIds2({
-        leftCriteria: criteria, leftLimit: limit,
-        rightCriteria: previousCriteria, rightLimit: previousLimit,
-        fillCommonIds: false })
-      .pipe(
-        switchMap((compared) => {
-          const ids = mergeDeltaIds(this.resultIds(), compared);
-          const missingIds = this.cache.missingIds(ids);
-          return (missingIds.length === 0) ? of(ids)
-              : this.fetchIntoCache(missingIds).pipe(map(() => ids));
-        }),
-        map((ids) => this.publishResult(ids, criteria, limit)));
+  /** True when the pull request is not cached yet, or its cached copy has another server version. */
+  private isOutdated(idAndVersion: GitHubPrIdAndLastUpdateTimeDTO): boolean {
+    const cached = this.cache.get(idAndVersion.id!);
+    return cached === undefined || cached.version !== idAndVersion.version;
   }
 
   /** Fetches the pull requests having the given numbers from the server, into the cache. */
@@ -207,19 +176,19 @@ export class GithubPullRequestsDataService {
   }
 
   /** Publishes the numbers of a new result: sorting them here, and not in the query methods, is what
-   * makes the full and the delta query return the pull requests in the very same order.
+   * makes the full and the refresh query return the pull requests in the very same order.
    *
-   * Re-applies the full criteria against the cached PRs before publishing: the "refresh outdated" and
-   * "delta" query modes only ask the server to compare id sets, so a criteria the server matches more
-   * loosely than the client (or a field the client added that the server doesn't know about yet) would
-   * otherwise leak stale extra rows into the result. */
+   * Re-applies the full criteria against the cached PRs before publishing: the refresh query only asks
+   * the server for the matching numbers, so a criteria the server matches more loosely than the client
+   * (or a field the client added that the server doesn't know about yet) would otherwise leak stale
+   * extra rows into the result. */
   private publishResult(ids: number[], criteria: GitHubPrCriteriaDTO, limit: number): GitHubPullRequestDTO[] {
     const matchingIds = ids.filter((id) => {
       const pullRequest = this.cache.get(id);
       return pullRequest !== undefined && GithubPrCriteria.match(criteria, pullRequest);
     });
     this.resultIds.set(matchingIds.sort(comparePrNumbersDesc));
-    this.lastCriteria.set(structuredClone(criteria));
+    this.lastCriteria.set(criteria); // already a snapshot, see query()
     this.lastLimit.set(limit);
     return this.pullRequests();
   }

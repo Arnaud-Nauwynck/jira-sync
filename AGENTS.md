@@ -13,6 +13,14 @@ This project uses **bd** (beads) for issue tracking. Run `bd prime` for full wor
 > source of truth; don't `bd import` during normal operation; don't
 > reach for third-party Dolt hosting before trying the default).
 
+## Forbidden Files
+
+**NEVER read anything under `./config/**`** (at the repository root, e.g. `./config/application.yml`): these files contain credentials.
+
+- This covers every way of reading them: file tools, `cat`, `sed`, `grep`, scripts, recursive searches, and also filtered or masked output.
+- Exclude the directory from recursive searches, e.g. `grep -r --exclude-dir=config ...`.
+- If a configuration value or key name is needed, ask the end-user, or look at the `*Properties.java` classes.
+
 ## Quick Reference
 
 ```bash

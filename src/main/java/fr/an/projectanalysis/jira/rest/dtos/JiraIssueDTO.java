@@ -1,6 +1,8 @@
 package fr.an.projectanalysis.jira.rest.dtos;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import fr.an.projectanalysis.util.EntityVersion;
 import lombok.Data;
 
 import java.util.LinkedHashMap;
@@ -29,6 +31,12 @@ public class JiraIssueDTO {
 
     /** Extra data not coming from the source Jira server; not set by the mapper. */
     public IssueExtraFieldsDTO annotated;
+
+    /** Opaque version: changes when the source issue or its annotations change; see {@link EntityVersion}. */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getVersion() {
+        return EntityVersion.of(fields != null ? fields.updated : null, annotated);
+    }
 
     public IssueExtraFieldsDTO annotatedOrCreate() {
         if (annotated == null) {

@@ -1,9 +1,7 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { Observable, map, of, switchMap, tap } from 'rxjs';
 import { IssueIdAndLastUpdateTimeDTO, IssuesCriteriaDTO, IssuesPartitionStatsDTO, JiraIssueDTO, JiraIssuesService, NearbyJiraIssuesDTO } from '../../rest';
-import { mergeDeltaIds } from '../../utils/criteria-delta';
 import { EntityCache } from '../../utils/entity-cache';
-import { parseEpochMillis } from '../../utils/epoch-millis';
 import { sameCriteria } from '../../utils/same-criteria';
 import { compareIssueKeysDesc } from './issue-key-order';
 import { IssueCriteria } from './IssueCriteria';
@@ -61,25 +59,24 @@ export class IssuesDataService {
    * Queries the issues matching the criteria: the returned (cold) Observable performs the query on
    * subscription, and updates the cached `issues` signal with the result.
    *
-   * Only what is not held yet is downloaded, which of the 3 query modes applies depending on how the
-   * criteria compares with the one that produced the currently held result:
+   * Only what is not held yet, or whose cached copy has a different server version, is downloaded:
    * - no result held yet: the full result is downloaded (see {@link queryFull});
-   * - the very same criteria+limit, re-searched: only the matching keys and their last update time
-   *   are downloaded (see {@link queryRefreshOutdated});
-   * - any other criteria: only its difference with the held result is downloaded (see {@link queryByDelta}).
+   * - otherwise: the matching keys and their versions are downloaded, and only the missing or outdated
+   *   issues are fetched (see {@link queryRefreshOutdated}). The version covers the annotations too, so
+   *   this picks up analyses or personal interests written after the issue was cached, whatever the criteria.
+   *
+   * The criteria are copied at call time, not at subscription: later in-place edits do not affect this query.
    */
   query(criteria: IssuesCriteriaDTO, limit = DEFAULT_LIMIT): Observable<JiraIssueDTO[]> {
-    const previousCriteria = this.lastCriteria();
-    if (previousCriteria === undefined) {
-      return this.queryFull(criteria, limit);
+    const snapshot = structuredClone(criteria);
+    if (this.lastCriteria() === undefined) {
+      return this.queryFull(snapshot, limit);
     }
-    return this.isUpToDate(criteria, limit)
-        ? this.queryRefreshOutdated(criteria, limit)
-        : this.queryByDelta(criteria, limit, previousCriteria, this.lastLimit());
+    return this.queryRefreshOutdated(snapshot, limit);
   }
 
-  /** Forces the next query() to re-download the full result, instead of only its difference with the
-   * current one: to be called when the issues held by the server may have changed. */
+  /** Forces the next query() to re-download the full result, instead of refreshing the held one: to be
+   * called when the issues held by the server may have changed. */
   invalidateDeltaBaseline() {
     this.lastCriteria.set(undefined);
   }
@@ -136,12 +133,10 @@ export class IssuesDataService {
   }
 
   /**
-   * Re-runs the search that produced the currently held result, unchanged: only the matching keys,
-   * each with the last update time of its issue, are downloaded, and only the issues that are not
-   * cached yet (newly matching ones), or whose cached copy is older than the server one, are fetched.
+   * Runs the search again: only the matching keys, each with the version of its issue, are downloaded,
+   * and only the issues that are not cached yet, or whose cached copy has another version, are fetched.
    *
-   * Nothing but the key+time list therefore travels over the wire when nothing changed server-side,
-   * and, unlike the delta query, the criteria is scanned once instead of twice by the server.
+   * Nothing but the key+version list travels over the wire when nothing changed server-side.
    */
   private queryRefreshOutdated(criteria: IssuesCriteriaDTO, limit: number): Observable<JiraIssueDTO[]> {
     return this.jiraIssuesService.queryIssueIdAndLastUpdateTimes({ criteria, limit })
@@ -156,36 +151,10 @@ export class IssuesDataService {
         map((ids) => this.publishResult(ids, criteria, limit)));
   }
 
-  /** True when the issue is not cached yet, or its cached copy is not the last updated one of the server. */
-  private isOutdated(idAndTime: IssueIdAndLastUpdateTimeDTO): boolean {
-    const cached = this.cache.get(idAndTime.id!);
-    return cached === undefined || parseEpochMillis(cached.fields?.updated) !== (idAndTime.t ?? 0);
-  }
-
-  /**
-   * Downloads only the difference between the new criteria and the previous one: the server returns
-   * the keys matched by only one of them ("left" being the new criteria, "right" the previous one),
-   * which is enough to rebuild the new result keys from the previous ones, and only the issues still
-   * missing from the cache are then fetched.
-   *
-   * The right side is queried back with the very limit that produced the currently held keys, so that
-   * the server truncates it exactly as it did then, and the comparison stays exact even when the new
-   * search uses a different limit.
-   */
-  private queryByDelta(criteria: IssuesCriteriaDTO, limit: number,
-      previousCriteria: IssuesCriteriaDTO, previousLimit: number): Observable<JiraIssueDTO[]> {
-    return this.jiraIssuesService.compareQueryIds1({
-        leftCriteria: criteria, leftLimit: limit,
-        rightCriteria: previousCriteria, rightLimit: previousLimit,
-        fillCommonIds: false })
-      .pipe(
-        switchMap((compared) => {
-          const ids = mergeDeltaIds(this.resultIds(), compared);
-          const missingIds = this.cache.missingIds(ids);
-          return (missingIds.length === 0) ? of(ids)
-              : this.fetchIntoCache(missingIds).pipe(map(() => ids));
-        }),
-        map((ids) => this.publishResult(ids, criteria, limit)));
+  /** True when the issue is not cached yet, or its cached copy has another server version. */
+  private isOutdated(idAndVersion: IssueIdAndLastUpdateTimeDTO): boolean {
+    const cached = this.cache.get(idAndVersion.id!);
+    return cached === undefined || cached.version !== idAndVersion.version;
   }
 
   /** Fetches the issues having the given keys from the server, into the cache. */
@@ -203,19 +172,19 @@ export class IssuesDataService {
   }
 
   /** Publishes the keys of a new result: sorting them here, and not in the query methods, is what
-   * makes the full and the delta query return the issues in the very same order.
+   * makes the full and the refresh query return the issues in the very same order.
    *
-   * Re-applies the full criteria against the cached issues before publishing: the "refresh outdated"
-   * and "delta" query modes only ask the server to compare id sets, so a criteria the server matches
-   * more loosely than the client (or a field the client added that the server doesn't know about yet)
-   * would otherwise leak stale extra rows into the result. */
+   * Re-applies the full criteria against the cached issues before publishing: the refresh query only
+   * asks the server for the matching keys, so a criteria the server matches more loosely than the client
+   * (or a field the client added that the server doesn't know about yet) would otherwise leak stale
+   * extra rows into the result. */
   private publishResult(ids: string[], criteria: IssuesCriteriaDTO, limit: number): JiraIssueDTO[] {
     const matchingIds = ids.filter((id) => {
       const issue = this.cache.get(id);
       return issue !== undefined && IssueCriteria.match(criteria, issue);
     });
     this.resultIds.set(matchingIds.sort(compareIssueKeysDesc));
-    this.lastCriteria.set(structuredClone(criteria));
+    this.lastCriteria.set(criteria); // already a snapshot, see query()
     this.lastLimit.set(limit);
     return this.issues();
   }

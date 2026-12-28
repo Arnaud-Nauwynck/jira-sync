@@ -5,7 +5,6 @@ import fr.an.projectanalysis.jira.rest.dtos.*;
 import fr.an.projectanalysis.rest.dtos.JiraUserActivityStatsDTO;
 import fr.an.projectanalysis.util.CompareIdsUtils;
 import fr.an.projectanalysis.util.CompareIdsUtils.CompareIdsResult;
-import fr.an.projectanalysis.util.DateTimeUtils;
 import lombok.extern.slf4j.Slf4j;
 import lombok.val;
 import org.springframework.stereotype.Component;
@@ -238,8 +237,7 @@ public class JiraIssueService {
         List<JiraIssueDTO> matched = queryIssues(issueCriteria, limit);
         List<IssueIdAndLastUpdateTimeDTO> res = new ArrayList<>(matched.size());
         for (JiraIssueDTO issue : matched) {
-            String updated = (issue.fields != null) ? issue.fields.updated : null;
-            res.add(new IssueIdAndLastUpdateTimeDTO(issue.key, DateTimeUtils.toEpochMillisOr0(updated)));
+            res.add(new IssueIdAndLastUpdateTimeDTO(issue.key, issue.getVersion()));
         }
         return res;
     }

@@ -1,7 +1,9 @@
 package fr.an.projectanalysis.github.rest.dtos;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import fr.an.projectanalysis.github.client.dtos.SourceGitHubPullRequestCommitDTO;
+import fr.an.projectanalysis.util.EntityVersion;
 import lombok.Data;
 
 import java.util.List;
@@ -72,6 +74,12 @@ public class GitHubPullRequestDTO {
 
     /** Extra data not coming from the source GitHub server; not set by the mapper. */
     public GitHubPullRequestExtraFieldsDTO annotated;
+
+    /** Opaque version: changes when the source pull request or its annotations change; see {@link EntityVersion}. */
+    @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+    public String getVersion() {
+        return EntityVersion.of(updatedAt, annotated);
+    }
 
     public GitHubPullRequestExtraFieldsDTO annotatedOrCreate() {
         if (annotated == null) {
