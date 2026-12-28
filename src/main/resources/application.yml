@@ -1,0 +1,6 @@
+# Defaults shared by every checkout. Override them in config/application.yml (not tracked).
+server:
+  # Loopback only: the REST API and /mcp can run Claude, sync and modify data.
+  # To open remote access, set another address (e.g. 0.0.0.0) together with spring.security.user.password.
+  # Remote requests always require HTTP Basic authentication.
+  address: 127.0.0.1
