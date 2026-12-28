@@ -1,6 +1,7 @@
-import { Component, EventEmitter, Input, Output, signal } from '@angular/core';
+import { Component, computed, EventEmitter, Input, Output, signal } from '@angular/core';
 import { AgGridAngular } from 'ag-grid-angular';
-import type { CellClickedEvent, ColDef, GridApi, GridReadyEvent, IRowNode, RowSelectionOptions, SelectionChangedEvent } from 'ag-grid-community';
+import type { CellClickedEvent, ColDef, GridApi, GridReadyEvent, IRowNode, ModelUpdatedEvent, RowSelectionOptions, SelectionChangedEvent } from 'ag-grid-community';
+import type { Observable } from 'rxjs';
 import { IssuesCriteriaDTO, JiraIssueDTO, JiraIssuesService } from '../../rest';
 import {IssueCriteria} from '../service/IssueCriteria';
 import {Crit} from '../../utils/Crit';
@@ -114,8 +115,13 @@ export class IssuesListView {
     { headerName: 'Personal Interest Priority', field: 'annotated.personalInterrestPriority10', width: 150 },
   ];
 
-  rowSelection: RowSelectionOptions = { mode: 'multiRow', headerCheckbox: true };
-  selectedRows: JiraIssueDTO[] = [];
+  rowSelection: RowSelectionOptions = { mode: 'multiRow', headerCheckbox: true, selectAll: 'filtered' };
+
+  /** Rows both selected and passing the filter: a row selected then filtered out is not included. */
+  private readonly selectedDisplayedRows = signal<JiraIssueDTO[]>([]);
+  /** Keys of the issues launched by the "Analyze All" buttons. */
+  readonly selectedKeys = computed(() =>
+    this.selectedDisplayedRows().map((r) => r.key).filter((k): k is string => !!k));
 
   analyzing = signal(false);
   analyzeError = signal<string | undefined>(undefined);
@@ -128,44 +134,40 @@ export class IssuesListView {
     this.gridApi = event.api;
   }
 
-  onSelectionChanged(event: SelectionChangedEvent<JiraIssueDTO>) {
-    this.selectedRows = event.api.getSelectedRows();
+  /** Called on selection change, and on model update (filter or row data change). */
+  onSelectedDisplayedRowsChanged(event: SelectionChangedEvent<JiraIssueDTO> | ModelUpdatedEvent<JiraIssueDTO>) {
+    const rows: JiraIssueDTO[] = [];
+    event.api.forEachNodeAfterFilter((node) => {
+      if (node.data && node.isSelected()) {
+        rows.push(node.data);
+      }
+    });
+    this.selectedDisplayedRows.set(rows);
   }
 
   onAnalyzeAll() {
-    const keys = this.selectedRows.map((r) => r.key).filter((k): k is string => !!k);
-    if (keys.length === 0) {
-      return;
-    }
-    this.analyzing.set(true);
-    this.analyzeError.set(undefined);
-    this.jiraIssuesService.analyzeAll(keys).subscribe({
-      next: () => {
-        this.analyzing.set(false);
-      },
-      error: (ex) => {
-        this.analyzing.set(false);
-        this.analyzeError.set(String(ex?.message ?? ex));
-        console.error('... Failed call analyzeAll', ex);
-      },
-    });
+    this.launchAnalysis('analyzeAll', (keys) => this.jiraIssuesService.analyzeAll(keys));
   }
 
   onParallelAnalyzeAll() {
-    const keys = this.selectedRows.map((r) => r.key).filter((k): k is string => !!k);
+    this.launchAnalysis('analyzeAllInParallel', (keys) => this.jiraIssuesService.analyzeAllInParallel(keys));
+  }
+
+  private launchAnalysis(callName: string, call: (keys: string[]) => Observable<unknown>) {
+    const keys = this.selectedKeys();
     if (keys.length === 0) {
       return;
     }
     this.analyzing.set(true);
     this.analyzeError.set(undefined);
-    this.jiraIssuesService.analyzeAllInParallel(keys).subscribe({
+    call(keys).subscribe({
       next: () => {
         this.analyzing.set(false);
       },
       error: (ex) => {
         this.analyzing.set(false);
         this.analyzeError.set(String(ex?.message ?? ex));
-        console.error('... Failed call analyzeAllInParallel', ex);
+        console.error(`... Failed call ${callName}`, ex);
       },
     });
   }

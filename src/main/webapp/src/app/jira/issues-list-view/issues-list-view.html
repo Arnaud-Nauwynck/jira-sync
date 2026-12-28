@@ -1,8 +1,8 @@
 <div style="margin-bottom: 4px;">
-  <button type="button" (click)="onAnalyzeAll()" [disabled]="selectedRows.length === 0 || analyzing()">Analyze All</button>
-  <button type="button" style="margin-left: 4px;" (click)="onParallelAnalyzeAll()" [disabled]="selectedRows.length === 0 || analyzing()">Parallel Analyze All</button>
+  <button type="button" (click)="onAnalyzeAll()" [disabled]="selectedKeys().length === 0 || analyzing()">Analyze All</button>
+  <button type="button" style="margin-left: 4px;" (click)="onParallelAnalyzeAll()" [disabled]="selectedKeys().length === 0 || analyzing()">Parallel Analyze All</button>
   <a href="/api/v1/jira-issue-annotations/download-all-analyses" download="jira-analyses.txt"><button type="button" style="margin-left: 4px;">Download All Analyzes</button></a>
-  <span style="margin-left: 8px;">{{ selectedRows.length }} selected</span>
+  <span style="margin-left: 8px;">{{ selectedKeys().length }} selected</span>
   @if (analyzeError()) { <span style="margin-left: 8px; color: red;">{{ analyzeError() }}</span> }
 </div>
 <div appResizableHeight style="height: 500px;">
@@ -11,7 +11,8 @@
     [rowData]="rowData"
     [columnDefs]="colDefs"
     [rowSelection]="rowSelection"
-    (selectionChanged)="onSelectionChanged($event)"
+    (selectionChanged)="onSelectedDisplayedRowsChanged($event)"
+    (modelUpdated)="onSelectedDisplayedRowsChanged($event)"
     [isExternalFilterPresent]="isExternalFilterPresent"
     [doesExternalFilterPass]="doesExternalFilterPass"
     (gridReady)="onGridReady($event)" />
