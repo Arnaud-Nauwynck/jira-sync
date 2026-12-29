@@ -25,7 +25,7 @@ class JiraAnalysisLauncherTest {
     private final JiraIssueRepository repository = mock(JiraIssueRepository.class);
     private final JiraIssueClosedChecker closedChecker = mock(JiraIssueClosedChecker.class);
     private final JiraAnalysisLauncher launcher = new JiraAnalysisLauncher(invoker, repository, closedChecker,
-            new JiraAnalysisPermissions(new ClaudeProperties()));
+            new JiraAnalysisPermissions(new ClaudeProperties(), new JiraAnalysisGitRepository(new ClaudeProperties())));
 
     private JiraIssueDTO closedIssue() {
         JiraIssueDTO issue = new JiraIssueDTO();

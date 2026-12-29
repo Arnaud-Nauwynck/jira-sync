@@ -23,4 +23,8 @@ public class ClaudeProperties {
      * defaulting to "local/issue-analysis". */
     private String jiraAnalysisReportDir;
 
+    /** The git checkout whose source code and history "/jira-analysis" reads; relative to {@link #workingDir},
+     * defaulting to "spark". */
+    private String jiraAnalysisGitRepository;
+
 }

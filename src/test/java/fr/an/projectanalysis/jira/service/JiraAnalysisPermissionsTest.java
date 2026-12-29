@@ -20,7 +20,7 @@ class JiraAnalysisPermissionsTest {
 
     private ClaudeCodeInvocationOptions options() {
         props.setWorkingDir("/work");
-        return new JiraAnalysisPermissions(props).invocationOptions();
+        return new JiraAnalysisPermissions(props, new JiraAnalysisGitRepository(props)).invocationOptions();
     }
 
     @Test

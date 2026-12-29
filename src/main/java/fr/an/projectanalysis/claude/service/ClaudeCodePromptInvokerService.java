@@ -119,6 +119,7 @@ public class ClaudeCodePromptInvokerService {
         if (props.getWorkingDir() != null && !props.getWorkingDir().isBlank()) {
             pb.directory(new File(props.getWorkingDir()));
         }
+        pb.environment().putAll(options.environment());
         // cf ProcessBuilder.Redirect.NULL_FILE (but private)
         pb.redirectInput(ProcessBuilder.Redirect.from(new File((IS_WINDOWS ? "NUL" : "/dev/null"))));
         pb.redirectErrorStream(false);
