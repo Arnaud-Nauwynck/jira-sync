@@ -12,12 +12,12 @@ export class JiraReferentialDataService {
   readonly projectComponents$: Observable<JiraProjectComponentDTO[]> =
     this.api.getProjectComponents().pipe(
       shareReplay({ bufferSize: 1, refCount: false }),
-      catchError((err) => this.emptyOnError('projectComponents', err)));
+      catchError((err) => this.emptyOnError<JiraProjectComponentDTO>('projectComponents', err)));
 
   readonly projectVersions$: Observable<JiraProjectVersionDTO[]> =
     this.api.getProjectVersions().pipe(
       shareReplay({ bufferSize: 1, refCount: false }),
-      catchError((err) => this.emptyOnError('projectVersions', err)));
+      catchError((err) => this.emptyOnError<JiraProjectVersionDTO>('projectVersions', err)));
 
   private emptyOnError<T>(name: string, err: unknown): Observable<T[]> {
     console.error(`failed to load referential ${name}, using empty list`, err);
