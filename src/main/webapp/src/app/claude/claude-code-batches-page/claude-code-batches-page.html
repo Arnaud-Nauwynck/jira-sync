@@ -12,15 +12,15 @@
   <div class="fw-semibold mb-2">Search Criteria</div>
   <div class="d-flex gap-2 align-items-end flex-wrap">
     <app-date-range-filter fromLabel="From date" toLabel="To date"
-      [from]="fromDate" (fromChange)="fromDate = $event; onSearch()"
-      [to]="toDate" (toChange)="toDate = $event; onSearch()" />
+      [from]="fromDate" (fromChange)="fromDate = $event; onCriteriaChanged()"
+      [to]="toDate" (toChange)="toDate = $event; onCriteriaChanged()" />
     <app-text-contains-filter label="Prompt contains"
-      [value]="promptContains" (valueChange)="promptContains = $event; onSearch()" />
+      [value]="promptContains" (valueChange)="promptContains = $event; onCriteriaChanged()" />
     <app-text-contains-filter label="Output contains"
-      [value]="outputResultContains" (valueChange)="outputResultContains = $event; onSearch()" />
+      [value]="outputResultContains" (valueChange)="outputResultContains = $event; onCriteriaChanged()" />
     <app-number-range-filter fromLabel="Output tokens from" toLabel="Output tokens to" [min]="0" width="10ch"
-      [from]="minOutputTokens" (fromChange)="minOutputTokens = $event; onSearch()"
-      [to]="maxOutputTokens" (toChange)="maxOutputTokens = $event; onSearch()" />
+      [from]="minOutputTokens" (fromChange)="minOutputTokens = $event; onCriteriaChanged()"
+      [to]="maxOutputTokens" (toChange)="maxOutputTokens = $event; onCriteriaChanged()" />
     <button class="btn btn-primary" type="button" [disabled]="loading()" (click)="onSearch()">Search</button>
   </div>
 </div>
@@ -30,7 +30,7 @@
     style="width: 100%; height: 100%;"
     [rowData]="batches()"
     [columnDefs]="colDefs"
-    (gridReady)="onGridReady($event)" />
+    [getRowId]="getRowId" />
 </div>
 
 @if (selectedBatch(); as data) {

@@ -1,8 +1,12 @@
-import { Component, Input, OnChanges, OnInit, SimpleChanges, signal } from '@angular/core';
+import { Component, DestroyRef, Input, OnChanges, OnInit, SimpleChanges, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { HttpErrorResponse } from '@angular/common/http';
 import { ActivatedRoute, Router } from '@angular/router';
+import { EMPTY, Subject, catchError, merge, switchMap, tap } from 'rxjs';
 import { MailMessageDTO, NearbyMailMessagesDTO } from '../../rest';
 import { MailMessagesDataService } from '../mail-message-search-page/mail-messages-data.service';
 import { MailMessageView } from '../mail-message-view/mail-message-view';
+import { httpErrorMessage } from '../../utils/http-error-message';
 
 @Component({
   imports: [MailMessageView],
@@ -17,23 +21,53 @@ export class MailMessageDetailsPage implements OnInit, OnChanges {
   readonly message = signal<MailMessageDTO | undefined>(undefined);
   readonly nearby = signal<NearbyMailMessagesDTO | undefined>(undefined);
   readonly notFound = signal(false);
+  readonly errorMessage = signal('');
+
+  // One emission per load: switchMap cancels the previous load, so a late response never overwrites a newer message.
+  private readonly loadRequests = new Subject<string>();
 
   constructor(
     private route: ActivatedRoute,
     private router: Router,
     private messagesDataService: MailMessagesDataService,
-  ) {}
+    private destroyRef: DestroyRef,
+  ) {
+    this.loadRequests
+      .pipe(
+        switchMap((messageId) => merge(
+          this.messagesDataService.findByMessageId(messageId).pipe(
+            tap((message) => {
+              this.message.set(message);
+              this.notFound.set(false);
+              this.errorMessage.set('');
+            }),
+            catchError((err) => {
+              this.showLoadError(err);
+              return EMPTY;
+            })),
+          this.messagesDataService.findNearbyMessages(messageId).pipe(
+            tap((nearby) => this.nearby.set(nearby)),
+            catchError((err) => {
+              console.error('failed to load nearby mail messages', err);
+              return EMPTY;
+            })),
+        )),
+        takeUntilDestroyed(this.destroyRef))
+      .subscribe();
+  }
 
   ngOnInit() {
     if (this.messageId) {
       this.loadMessage(this.messageId);
     } else {
-      this.route.paramMap.subscribe((params) => {
-        const id = params.get('messageId');
-        if (id) {
-          this.loadMessage(id);
-        }
-      });
+      this.route.paramMap
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe((params) => {
+          const id = params.get('messageId');
+          if (id) {
+            this.loadMessage(id);
+          }
+        });
     }
   }
 
@@ -58,20 +92,15 @@ export class MailMessageDetailsPage implements OnInit, OnChanges {
 
   private loadMessage(messageId: string) {
     this.nearby.set(undefined);
-    this.messagesDataService.findByMessageId(messageId).subscribe({
-      next: (message) => {
-        this.message.set(message);
-        this.notFound.set(false);
-      },
-      error: (err) => {
-        console.error('failed to load mail message', err);
-        this.message.set(undefined);
-        this.notFound.set(true);
-      },
-    });
-    this.messagesDataService.findNearbyMessages(messageId).subscribe({
-      next: (nearby) => this.nearby.set(nearby),
-      error: (err) => console.error('failed to load nearby mail messages', err),
-    });
+    this.notFound.set(false);
+    this.errorMessage.set('');
+    this.loadRequests.next(messageId);
+  }
+
+  private showLoadError(err: unknown) {
+    console.error('failed to load mail message', err);
+    this.message.set(undefined);
+    this.notFound.set(err instanceof HttpErrorResponse && err.status === 404);
+    this.errorMessage.set(this.notFound() ? '' : httpErrorMessage(err));
   }
 }

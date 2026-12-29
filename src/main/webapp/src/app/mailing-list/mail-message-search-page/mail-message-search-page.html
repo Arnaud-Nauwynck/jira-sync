@@ -3,13 +3,13 @@
 <app-mail-message-criteria-view [criteria]="criteria" [loading]="loading()" [loadErrorMessage]="loadErrorMessage()" [(limit)]="limit" (search)="search()" (criteriaChanged)="onCriteriaChanged()" (searchModeChange)="onSearchModeChange($event)">
   <app-search-stats-bar
     [rangeFrom]="criteria.fromMonth || '…'" [rangeTo]="criteria.toMonth || '…'"
-    [availableInRange]="availableInRange()" [total]="grandTotal()" [loadedCount]="messagesDataService.messages().length"
+    [availableInRange]="availableInRange()" [total]="grandTotal()" [loadedCount]="messagesDataService.results().length"
     [(limit)]="limit" />
 </app-mail-message-criteria-view>
 
 @if (!hideList()) {
   <app-mail-message-list-view
-    [rowData]="messagesDataService.messages()"
+    [rowData]="messagesDataService.results()"
     [criteria]="criteria"
     (rowSelected)="selectedMessage.set($event)" />
 }

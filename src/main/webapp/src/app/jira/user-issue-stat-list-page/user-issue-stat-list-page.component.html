@@ -68,6 +68,6 @@
       <button class="btn btn-sm btn-outline-secondary" type="button" (click)="openDetailAsRoute()">Show as page</button>
       <button class="btn btn-sm btn-outline-secondary" type="button" (click)="closeDetail()">Close</button>
     </div>
-    <app-issue-details [issueKey]="key" />
+    <app-issue-details [issueKey]="key" (issueKeyChange)="selectedIssueKey.set($event)" />
   </div>
 }

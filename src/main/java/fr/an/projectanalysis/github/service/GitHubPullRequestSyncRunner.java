@@ -222,7 +222,7 @@ public class GitHubPullRequestSyncRunner {
                     List<GitHubPullRequestReviewCommentDTO> reviewCommentsData = SourceGitHubToAnnotatedPullRequestMapper.mapReviewComments(reviewComments);
                     prRepository.mutateIssue(pr.number, toUpdate -> {
                         toUpdate.reviewCommentsData = reviewCommentsData;
-                        if (reviewCommentsData != null && reviewCommentsData.size() != pr.comments) {
+                        if (reviewCommentsData != null && reviewCommentsData.size() != pr.reviewComments) {
                             toUpdate.reviewComments = reviewCommentsData.size(); // workaround: correct source, to avoid re-fetch again
                         }
                     });

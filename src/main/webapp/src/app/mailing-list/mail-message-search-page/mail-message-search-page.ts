@@ -7,7 +7,7 @@ import { MailMessagesDataService } from './mail-messages-data.service';
 import { MailMessageView } from '../mail-message-view/mail-message-view';
 import { MailMessageListView } from '../mail-message-list-view/mail-message-list-view';
 import { MailMessageCriteriaView, MailMessageSearchMode } from '../mail-message-criteria-view/mail-message-criteria-view';
-import { SearchStatsBar } from '../../jira/issues-search-page/filters/search-stats-bar';
+import { SearchStatsBar } from '../../shared/filters/search-stats-bar';
 import { applyQueryParamsToCriteria, criteriaToQueryParams } from '../../utils/criteria-query-params';
 import { httpErrorMessage } from '../../utils/http-error-message';
 import { toDisplayId } from '../../utils/mail-message-id';
@@ -91,7 +91,7 @@ export class MailMessageSearchPage implements OnInit {
         takeUntilDestroyed())
       .subscribe(() => {
         this.loading.set(false);
-        this.applyByIdAutoSelect(this.messagesDataService.messages());
+        this.applyByIdAutoSelect(this.messagesDataService.results());
       });
   }
 
@@ -122,7 +122,7 @@ export class MailMessageSearchPage implements OnInit {
   onCriteriaChanged() {
     const listView = this.listView();
     listView?.onFilterInputsChanged();
-    // The grid's client-side filter reflects the in-place criteria edit immediately; `messagesDataService.messages()`
+    // The grid's client-side filter reflects the in-place criteria edit immediately; `messagesDataService.results()`
     // does not, since it still holds the last *server* search's rows until a new search is issued.
     this.applyByIdAutoSelect(listView?.getDisplayedRows() ?? []);
   }

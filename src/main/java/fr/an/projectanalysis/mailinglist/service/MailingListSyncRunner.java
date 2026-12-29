@@ -36,6 +36,8 @@ public class MailingListSyncRunner {
 
     private final MailMessageRepository repository;
 
+    private final MailMessageRejectedChangeRecovery rejectedChangeRecovery;
+
     private final ObjectMapper mapper;
 
     private final Path syncStateFile;
@@ -43,10 +45,12 @@ public class MailingListSyncRunner {
     private final long syncDelayMs;
 
     public MailingListSyncRunner(MailingListSyncProperties props, MailingListApiClient apiClient,
-                                  MailMessageRepository repository, ObjectMapper mapper) {
+                                  MailMessageRepository repository, MailMessageRejectedChangeRecovery rejectedChangeRecovery,
+                                  ObjectMapper mapper) {
         this.props = props;
         this.apiClient = apiClient;
         this.repository = repository;
+        this.rejectedChangeRecovery = rejectedChangeRecovery;
         this.mapper = mapper;
         this.syncStateFile = Path.of(props.getMailingListSyncLocalDir(), "mailing-list-sync-state.json");
         this.syncDelayMs = props.getDelayMs();
@@ -83,6 +87,8 @@ public class MailingListSyncRunner {
         }
 
         saveLastClosedMonth(currentMonth.minusMonths(1));
+        // before compactAll, which folds the partitions' changes logs into their snapshots
+        rejectedChangeRecovery.recoverAll();
         if (messageChangeCount > 0) {
             repository.compactAll();
         }

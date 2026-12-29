@@ -1,25 +1,12 @@
 import { Component, computed, EventEmitter, Input, Output, signal } from '@angular/core';
 import { AgGridAngular } from 'ag-grid-angular';
-import type { CellClickedEvent, ColDef, GridApi, GridReadyEvent, IRowNode, ModelUpdatedEvent, RowSelectionOptions, SelectionChangedEvent } from 'ag-grid-community';
+import type { CellClickedEvent, ColDef, GetRowIdParams, GridApi, GridReadyEvent, IRowNode, ModelUpdatedEvent, RowSelectionOptions, SelectionChangedEvent } from 'ag-grid-community';
 import type { Observable } from 'rxjs';
 import { IssuesCriteriaDTO, JiraIssueDTO, JiraIssuesService } from '../../rest';
 import {IssueCriteria} from '../service/IssueCriteria';
+import {PULL_REQUEST_AVAILABLE_LABEL} from '../service/issue-constants';
 import {Crit} from '../../utils/Crit';
 import { ResizableHeightDirective } from '../../utils/resizable-height.directive';
-
-export const OTHER_RESOLUTIONS = '(others)';
-/** Explicit filter value for issues with no resolution (an empty value would be lost in the CSV encoding). */
-export const NO_RESOLUTION = '(none)';
-export const OTHER_TYPES = '(others)';
-export const PULL_REQUEST_AVAILABLE_LABEL = 'pull-request-available';
-
-export const KNOWN_TYPES = new Set(['Bug', 'Improvement', 'New Feature', 'Story', 'Epic', 'Sub-task', 'Task', 'Umbrella', 'Question',
-  'Wish', 'Test', 'Documentation', 'IT Help', 'Brainstorming', 'Dependency upgrade', 'Request',
-  'Planned Work', 'Github Integration', 'RTC', 'Blog - New Blog Request']);
-
-export const KNOWN_RESOLUTIONS = new Set(['Done', 'Fixed', 'Invalid', 'Incomplete', 'Cannot Reproduce', 'Works for Me', 'Not A Problem',
-  "Won't Fix", "Won't Do", 'Later', 'Duplicate', 'Resolved', 'Not A Bug', 'Abandoned', 'Auto Closed',
-  'WorkAround', 'Workaround', 'Implemented', 'Information Provided', NO_RESOLUTION]);
 
 /** The ag-grid list of issues: column definitions, and the client-side filtering logic driven by the
  * {@link IssuesCriteriaDTO} criteria (owned by the sibling IssuesListCriteriaView). */
@@ -35,6 +22,9 @@ export class IssuesListView {
   @Output() readonly rowSelected = new EventEmitter<JiraIssueDTO>();
 
   // Column Definitions: Defines the columns to be displayed.
+  // Stable row id: keeps selection and scroll position when rowData is replaced by a new search or refresh.
+  getRowId = (params: GetRowIdParams<JiraIssueDTO>) => String(params.data.id);
+
   colDefs: ColDef<JiraIssueDTO>[] = [
     { headerName: 'Key', field: 'key', width: 120,
       cellStyle: { cursor: 'pointer', textDecoration: 'underline' },

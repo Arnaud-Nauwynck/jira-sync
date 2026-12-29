@@ -1,4 +1,5 @@
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, DestroyRef, OnInit, signal } from '@angular/core';
+import { LatestRequest } from '../../utils/latest-request';
 import { FormsModule } from '@angular/forms';
 import { HighchartsChartComponent } from 'highcharts-angular';
 import type * as Highcharts from 'highcharts';
@@ -49,7 +50,20 @@ export class PrDistributionChartPage implements OnInit {
   total = signal<number>(0);
   loading = signal<boolean>(false);
 
-  constructor(private gitHubPullRequestsService: GitHubPullRequestsService) {}
+  // Only the last search() is published: a late response to an outdated dimension or year range is dropped.
+  private readonly statsRequest: LatestRequest<GitHubPrDistributionStatsDTO>;
+
+  constructor(private gitHubPullRequestsService: GitHubPullRequestsService, destroyRef: DestroyRef) {
+    this.statsRequest = new LatestRequest(destroyRef,
+      (stats) => {
+        this.applyStats(stats);
+        this.loading.set(false);
+      },
+      (err) => {
+        console.error('failed to load PR distribution stats', err);
+        this.loading.set(false);
+      });
+  }
 
   ngOnInit() {
     this.search();
@@ -57,18 +71,8 @@ export class PrDistributionChartPage implements OnInit {
 
   search() {
     this.loading.set(true);
-    this.gitHubPullRequestsService
-      .queryDistributionStats(this.dimension as any, this.fromYear, this.toYear, 'body', false, { httpHeaderAccept: 'application/json' as any })
-      .subscribe({
-        next: (stats) => {
-          this.applyStats(stats);
-          this.loading.set(false);
-        },
-        error: (err) => {
-          console.error('failed to load PR distribution stats', err);
-          this.loading.set(false);
-        },
-      });
+    this.statsRequest.run(() => this.gitHubPullRequestsService
+      .queryDistributionStats(this.dimension as any, this.fromYear, this.toYear, 'body', false, { httpHeaderAccept: 'application/json' as any }));
   }
 
   private applyStats(stats: GitHubPrDistributionStatsDTO) {

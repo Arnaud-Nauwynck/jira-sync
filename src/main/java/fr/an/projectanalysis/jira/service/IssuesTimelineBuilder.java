@@ -62,9 +62,9 @@ public class IssuesTimelineBuilder {
         }
     }
 
-    /** First year ("created_year" partition) to scan. */
-    public static int fromYearOf(IssuesTimelineQueryDTO query, int oldestYear) {
-        return query.countOpenedBefore ? oldestYear : LocalDate.parse(query.startDate).getYear();
+    /** First year ("created_year" partition) to scan; uses the first bucket start, which may be in the previous year. */
+    public int fromYear(int oldestYear) {
+        return countOpenedBefore ? oldestYear : firstBucketStart.getYear();
     }
 
     public static int toYearOf(IssuesTimelineQueryDTO query) {

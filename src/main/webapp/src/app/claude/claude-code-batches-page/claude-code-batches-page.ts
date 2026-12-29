@@ -1,12 +1,15 @@
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, DestroyRef, OnInit, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subject, debounceTime } from 'rxjs';
 import { AgGridAngular } from 'ag-grid-angular';
-import type { CellClickedEvent, ColDef, GridApi, GridReadyEvent } from 'ag-grid-community';
+import type { CellClickedEvent, ColDef, GetRowIdParams } from 'ag-grid-community';
 import { ClaudeCodeService } from '../../rest/api/claudeCode.service';
 import { ResizableHeightDirective } from '../../utils/resizable-height.directive';
 import { ClaudeCodeBatchCriteriaDTO, ClaudeCodePromptBatchDTO } from '../../rest';
-import { DateRangeFilter } from '../../jira/issues-search-page/filters/date-range-filter';
-import { TextContainsFilter } from '../../jira/issues-search-page/filters/text-contains-filter';
-import { NumberRangeFilter } from '../../jira/issues-search-page/filters/number-range-filter';
+import { DateRangeFilter } from '../../shared/filters/date-range-filter';
+import { TextContainsFilter } from '../../shared/filters/text-contains-filter';
+import { NumberRangeFilter } from '../../shared/filters/number-range-filter';
+import { LatestRequest } from '../../utils/latest-request';
 
 /** Lists the finished {@code claude} CLI prompt invocations persisted by
  * {@code ClaudeCodePromptBatchRepository}, matching the Search Criteria panel, fetched via
@@ -33,6 +36,9 @@ export class ClaudeCodeBatchesPage implements OnInit {
 
   // The batch currently shown in the master-detail panel below the grid, or undefined when closed.
   readonly selectedBatch = signal<ClaudeCodePromptBatchDTO | undefined>(undefined);
+
+  // Finished batches have no id in the DTO: startTime (epoch millis, set once when the batch starts) identifies the row.
+  getRowId = (params: GetRowIdParams<ClaudeCodePromptBatchDTO>) => String(params.data.startTime);
 
   colDefs: ColDef<ClaudeCodePromptBatchDTO>[] = [
     { headerName: 'Started', width: 180,
@@ -68,9 +74,26 @@ export class ClaudeCodeBatchesPage implements OnInit {
     },
   ];
 
-  private gridApi?: GridApi<ClaudeCodePromptBatchDTO>;
+  // Typing in a criteria filter emits here: the search runs once the typing pauses.
+  private readonly criteriaChanges = new Subject<void>();
 
-  constructor(private claudeCodeService: ClaudeCodeService) {}
+  // Only the last query is published: a late response to an outdated criteria is dropped.
+  private readonly queryRequest: LatestRequest<ClaudeCodePromptBatchDTO[]>;
+
+  constructor(private claudeCodeService: ClaudeCodeService, destroyRef: DestroyRef) {
+    this.queryRequest = new LatestRequest(destroyRef,
+      (batches) => {
+        this.batches.set(batches.slice().sort((a, b) => (b.startTime ?? 0) - (a.startTime ?? 0)));
+        this.loading.set(false);
+      },
+      (err) => {
+        console.error('failed to query claude-code prompt batches', err);
+        this.loading.set(false);
+      });
+    this.criteriaChanges
+      .pipe(debounceTime(300), takeUntilDestroyed(destroyRef))
+      .subscribe(() => this.onSearch());
+  }
 
   ngOnInit() {
     this.reload();
@@ -78,6 +101,11 @@ export class ClaudeCodeBatchesPage implements OnInit {
 
   reload() {
     this.onSearch();
+  }
+
+  /** Called on every criteria edit: debounced, so that fast typing sends a single query. */
+  onCriteriaChanged() {
+    this.criteriaChanges.next();
   }
 
   onSearch() {
@@ -90,24 +118,11 @@ export class ClaudeCodeBatchesPage implements OnInit {
       minOutputTokens: this.minOutputTokens ?? undefined,
       maxOutputTokens: this.maxOutputTokens ?? undefined,
     };
-    this.claudeCodeService.queryPromptBatches(criteria).subscribe({
-      next: (batches) => {
-        this.batches.set(batches.slice().sort((a, b) => (b.startTime ?? 0) - (a.startTime ?? 0)));
-        this.loading.set(false);
-      },
-      error: (err) => {
-        console.error('failed to query claude-code prompt batches', err);
-        this.loading.set(false);
-      },
-    });
+    this.queryRequest.run(() => this.claudeCodeService.queryPromptBatches(criteria));
   }
 
   closeDetail() {
     this.selectedBatch.set(undefined);
-  }
-
-  onGridReady(event: GridReadyEvent<ClaudeCodePromptBatchDTO>) {
-    this.gridApi = event.api;
   }
 
   formatTime(startTime: number | undefined): string {

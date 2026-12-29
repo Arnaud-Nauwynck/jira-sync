@@ -1,4 +1,6 @@
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, DestroyRef, OnInit, signal } from '@angular/core';
+import { LatestRequest } from '../../utils/latest-request';
+import { Crit } from '../../utils/Crit';
 import { AgGridAngular } from 'ag-grid-angular';
 import type { CellClickedEvent, ColDef, ColGroupDef, GridApi, GridReadyEvent, ICellRendererParams, IRowNode, ValueGetterParams } from 'ag-grid-community';
 import { FormsModule } from '@angular/forms';
@@ -48,7 +50,18 @@ export class UserMailMessageStatListPage implements OnInit {
 
   private gridApi?: GridApi<UserMailMessageStatsDTO>;
 
-  constructor(private mailingListSyncService: MailingListSyncService, private mailMessagesService: MailMessagesService) {}
+  // Only the last search() is published: a late response to an outdated search is dropped.
+  private readonly statsRequest: LatestRequest<UserMailMessageStatsDTO[]>;
+
+  constructor(private mailingListSyncService: MailingListSyncService, private mailMessagesService: MailMessagesService,
+      destroyRef: DestroyRef) {
+    this.statsRequest = new LatestRequest(destroyRef,
+      (stats) => {
+        this.colDefs.set(this.buildColDefs(stats));
+        this.rowData.set(stats);
+      },
+      (err) => console.error('failed to load user mail message stats', err));
+  }
 
   ngOnInit() {
     this.search();
@@ -69,8 +82,8 @@ export class UserMailMessageStatListPage implements OnInit {
   isExternalFilterPresent = (): boolean => {
     return this.minMessages != null
       || this.maxMessages != null
-      || this.parseCsvList(this.nameContains).length > 0
-      || this.parseCsvList(this.namePattern).length > 0;
+      || Crit.parseCsvList(this.nameContains).length > 0
+      || Crit.parseCsvList(this.namePattern).length > 0;
   };
 
   doesExternalFilterPass = (node: IRowNode<UserMailMessageStatsDTO>): boolean => {
@@ -86,50 +99,22 @@ export class UserMailMessageStatListPage implements OnInit {
       return false;
     }
     const user = data.user ?? '';
-    const containsTerms = this.parseCsvList(this.nameContains);
+    const containsTerms = Crit.parseCsvList(this.nameContains);
     if (containsTerms.length > 0
         && !containsTerms.some((term) => user.toLowerCase().includes(term.toLowerCase()))) {
       return false;
     }
-    const patterns = this.parseCsvList(this.namePattern);
+    const patterns = Crit.parseCsvList(this.namePattern);
     if (patterns.length > 0
-        && !patterns.some((pattern) => this.matchesPattern(user, pattern))) {
+        && !patterns.some((pattern) => Crit.matchesPatternIgnoreCase(user, pattern))) {
       return false;
     }
     return true;
   };
 
-  private orUndefined(value: string): string | undefined {
-    return value != null && value.trim().length > 0 ? value : undefined;
-  }
-
-  private parseCsvList(value: string): string[] {
-    return (value ?? '')
-      .split(',')
-      .map((term) => term.trim())
-      .filter((term) => term.length > 0);
-  }
-
-  private matchesPattern(value: string, pattern: string): boolean {
-    try {
-      return new RegExp(pattern, 'i').test(value);
-    } catch {
-      return false;
-    }
-  }
-
   search() {
-    this.mailingListSyncService.queryUserMailMessageStats(this.fromYear, this.toYear, this.orUndefined(this.fromPattern),
-        'body', false, { httpHeaderAccept: 'application/json' as any })
-      .subscribe({
-        next: (stats) => {
-          this.colDefs.set(this.buildColDefs(stats));
-          this.rowData.set(stats);
-        },
-        error: (err) => {
-          console.error('failed to load user mail message stats', err)
-        },
-      });
+    this.statsRequest.run(() => this.mailingListSyncService.queryUserMailMessageStats(this.fromYear, this.toYear,
+        Crit.orUndefined(this.fromPattern), 'body', false, { httpHeaderAccept: 'application/json' as any }));
   }
 
   private showMessage(messageId: string) {

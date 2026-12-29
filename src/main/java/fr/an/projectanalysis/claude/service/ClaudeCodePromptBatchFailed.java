@@ -21,6 +21,9 @@ public class ClaudeCodePromptBatchFailed extends ChangeLogEvent {
 
     private final String errorOutput;
 
+    /** explains the failure, e.g. non-zero exit code, timeout, unparsable output, or save failure */
+    private final String errorMessage;
+
     // repeat info from start
     private final LocalDateTime startTimestamp;
     private final String prompt;
@@ -31,6 +34,7 @@ public class ClaudeCodePromptBatchFailed extends ChangeLogEvent {
             int exitCode,
             String output,
             String errorOutput,
+            String errorMessage,
             // repeat info from start
             LocalDateTime startTimestamp,
             String prompt
@@ -40,6 +44,7 @@ public class ClaudeCodePromptBatchFailed extends ChangeLogEvent {
         this.exitCode = exitCode;
         this.output = output;
         this.errorOutput = errorOutput;
+        this.errorMessage = errorMessage;
         this.startTimestamp = startTimestamp;
         this.prompt = prompt;
     }
@@ -49,7 +54,8 @@ public class ClaudeCodePromptBatchFailed extends ChangeLogEvent {
         val elapsedSeconds = Duration.between(startTimestamp, timestamp).toSeconds();
         return "Claude prompt Failed runningBatchId=" + runningBatchId + " after " + elapsedSeconds + "s, "
                 + "prompt: " + prompt
-                + " => exitCode:" + exitCode + " output: " + output
+                + " => exitCode:" + exitCode + " errorMessage: " + errorMessage
+                + " output: " + output
                 + " errorOutput: " + errorOutput;
     }
 

@@ -37,18 +37,42 @@ public class MboxMessageSplitter {
         // message bytes, in whatever charset each MIME part declares, are never touched here).
         String asLatin1 = new String(mboxBytes, StandardCharsets.ISO_8859_1);
         Matcher m = FROM_LINE.matcher(asLatin1);
+        List<Integer> separatorStarts = new ArrayList<>();
         List<Integer> messageStarts = new ArrayList<>();
         while (m.find()) {
+            separatorStarts.add(m.start());
             messageStarts.add(skipLineTerminator(asLatin1, m.end()));
         }
-        for (int i = 0; i < messageStarts.size(); i++) {
+        int count = messageStarts.size();
+        for (int i = 0; i < count; i++) {
             int from = messageStarts.get(i);
-            int to = (i + 1 < messageStarts.size()) ? messageStarts.get(i + 1) : mboxBytes.length;
-            if (to > from) {
-                result.add(Arrays.copyOfRange(mboxBytes, from, to));
+            boolean hasNext = i + 1 < count;
+            if (!hasNext && from >= mboxBytes.length) {
+                // trailing separator at end of file: no message content follows
+                continue;
             }
+            int to = mboxBytes.length;
+            if (hasNext) {
+                to = stripMboxSeparatorBlankLine(asLatin1, separatorStarts.get(i + 1), from);
+            }
+            result.add(Arrays.copyOfRange(mboxBytes, from, to));
         }
         return result;
+    }
+
+    /**
+     * The mbox format puts one empty line before each "From " separator; that line terminator is
+     * not part of the message, so it is removed (only one terminator, "\n" or "\r\n", so that real
+     * trailing empty lines of the message are kept). Never goes before {@code minPos}.
+     */
+    private static int stripMboxSeparatorBlankLine(String text, int endPos, int minPos) {
+        if (endPos - 2 >= minPos && text.charAt(endPos - 2) == '\r' && text.charAt(endPos - 1) == '\n') {
+            return endPos - 2;
+        }
+        if (endPos - 1 >= minPos && text.charAt(endPos - 1) == '\n') {
+            return endPos - 1;
+        }
+        return endPos;
     }
 
     private static int skipLineTerminator(String text, int pos) {

@@ -1,6 +1,6 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { AgGridAngular } from 'ag-grid-angular';
-import type { CellClickedEvent, ColDef, GridApi, GridReadyEvent, IRowNode } from 'ag-grid-community';
+import type { CellClickedEvent, ColDef, GetRowIdParams, GridApi, GridReadyEvent, IRowNode } from 'ag-grid-community';
 import { GitHubPrCriteriaDTO, GitHubPullRequestDTO } from '../../rest';
 import { GithubPrCriteria } from '../service/GithubPrCriteria';
 import { ResizableHeightDirective } from '../../utils/resizable-height.directive';
@@ -19,6 +19,9 @@ export class GithubPrListView {
   @Output() readonly rowSelected = new EventEmitter<GitHubPullRequestDTO>();
 
   // Column Definitions: Defines the columns to be displayed.
+  // Stable row id (GitHub's global PR id, unique across repositories): keeps selection and scroll position on refresh.
+  getRowId = (params: GetRowIdParams<GitHubPullRequestDTO>) => String(params.data.id);
+
   colDefs: ColDef<GitHubPullRequestDTO>[] = [
     { headerName: 'Number', field: 'number', width: 100,
       cellStyle: { cursor: 'pointer', textDecoration: 'underline' },
@@ -57,13 +60,13 @@ export class GithubPrListView {
 
     { headerName: 'Review Comments', field: 'reviewComments', width: 130, },
     { headerName: 'Review Comments Count', width: 100,
-      hide: false, // FOR DEBUG
+      hide: true, // FOR DEBUG
       valueGetter: (params) => (params.data?.reviewCommentsData ?? []).length,
     },
     { headerName: 'Diff Review Comments Count-List', width: 130,
-      hide: false, // FOR DEBUG
+      hide: true, // FOR DEBUG
       valueGetter: (params) => {
-        const expected = params.data?.comments || 0;
+        const expected = params.data?.reviewComments || 0;
         const fetched = (params.data?.reviewCommentsData ?? []).length;
         const diff = expected - fetched;
         return (diff)? diff : '';

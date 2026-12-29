@@ -7,7 +7,7 @@ import { IssuesDataService } from '../service/issues-data.service';
 import { IssueView } from '../issue-view/issue-view';
 import { IssuesListView } from '../issues-list-view/issues-list-view';
 import { IssuesListCriteriaView, IssuesSearchMode } from '../issues-list-criteria-view/issues-list-criteria-view';
-import { SearchStatsBar } from './filters/search-stats-bar';
+import { SearchStatsBar } from '../../shared/filters/search-stats-bar';
 import { applyQueryParamsToCriteria, criteriaToQueryParams } from '../../utils/criteria-query-params';
 import { httpErrorMessage } from '../../utils/http-error-message';
 
@@ -93,7 +93,7 @@ export class IssuesSearchPage implements OnInit {
         takeUntilDestroyed())
       .subscribe(() => {
         this.loading.set(false);
-        this.applyByIdAutoSelect(this.issuesDataService.issues());
+        this.applyByIdAutoSelect(this.issuesDataService.results());
       });
   }
 
@@ -124,7 +124,7 @@ export class IssuesSearchPage implements OnInit {
   onCriteriaChanged() {
     const listView = this.listView();
     listView?.onFilterInputsChanged();
-    // The grid's client-side filter reflects the in-place criteria edit immediately; `issuesDataService.issues()`
+    // The grid's client-side filter reflects the in-place criteria edit immediately; `issuesDataService.results()`
     // does not, since it still holds the last *server* search's rows until a new search is issued.
     this.applyByIdAutoSelect(listView?.getDisplayedRows() ?? []);
   }

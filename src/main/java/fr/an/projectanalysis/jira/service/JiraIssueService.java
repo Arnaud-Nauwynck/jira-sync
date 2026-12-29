@@ -3,8 +3,10 @@ package fr.an.projectanalysis.jira.service;
 import fr.an.projectanalysis.jira.repository.JiraIssueRepository;
 import fr.an.projectanalysis.jira.rest.dtos.*;
 import fr.an.projectanalysis.rest.dtos.JiraUserActivityStatsDTO;
+import fr.an.projectanalysis.util.ActivityMonthRange;
 import fr.an.projectanalysis.util.CompareIdsUtils;
 import fr.an.projectanalysis.util.CompareIdsUtils.CompareIdsResult;
+import fr.an.projectanalysis.util.YearPartitionUtils;
 import lombok.extern.slf4j.Slf4j;
 import lombok.val;
 import org.springframework.stereotype.Component;
@@ -48,10 +50,13 @@ public class JiraIssueService {
         return tmp.values();
     }
 
-    /** Adds the create/comment/update/close events of the issues created between fromYear and toYear
-     * (inclusive) into {@code acc}, keyed by the user who performed each event and its month. */
+    /** Adds the create/comment/update/close events occurring between fromYear and toYear (inclusive) into {@code acc},
+     * keyed by the user who performed each event and its month. Events can be later than their issue's creation year,
+     * so every partition created up to toYear is scanned, including the unknown one (the lowest partition). */
     public void contributeUserActivityStats(Map<String, JiraUserActivityStatsDTO> acc, int fromYear, int toYear) {
-        repository.scanIssues(fromYear, toYear, (year, issue) -> JiraIssueActivityAnalyzer.contribute(acc, issue));
+        ActivityMonthRange range = ActivityMonthRange.ofYears(fromYear, toYear);
+        repository.scanIssues(YearPartitionUtils.UNKNOWN_YEAR, toYear,
+                (year, issue) -> JiraIssueActivityAnalyzer.contribute(acc, issue, range));
     }
 
     /** Finds a single issue by its key, or returns null if not found. */
@@ -267,7 +272,7 @@ public class JiraIssueService {
     /** Counts the issues created per time bucket, issue type and project component. */
     public IssuesTimelineDTO queryIssuesTimeline(IssuesTimelineQueryDTO query) {
         IssuesTimelineBuilder builder = new IssuesTimelineBuilder(query);
-        repository.scanIssues(IssuesTimelineBuilder.fromYearOf(query, OLDEST_TIMELINE_YEAR),
+        repository.scanIssues(builder.fromYear(OLDEST_TIMELINE_YEAR),
                 IssuesTimelineBuilder.toYearOf(query), (year, issue) -> builder.accept(issue));
         return builder.build();
     }

@@ -20,6 +20,7 @@ public class JiraIssueCriteria implements Predicate<JiraIssueDTO> {
 
     private static final String PULL_REQUEST_AVAILABLE_LABEL = "pull-request-available";
 
+    /** Issue type and resolution vocabularies: copies of the Angular src/main/webapp/src/app/jira/service/issue-constants.ts; keep in sync. */
     private static final String OTHER_TYPES = "(others)";
     private static final Set<String> KNOWN_TYPES = Set.of(
             "Bug", "Improvement", "New Feature", "Story", "Epic", "Sub-task", "Task", "Umbrella", "Question",

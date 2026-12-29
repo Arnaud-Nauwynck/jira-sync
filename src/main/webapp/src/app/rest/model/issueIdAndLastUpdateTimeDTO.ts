@@ -11,6 +11,6 @@
 
 export interface IssueIdAndLastUpdateTimeDTO { 
     id?: string;
-    t?: number;
+    version?: string;
 }
 

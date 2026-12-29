@@ -41,6 +41,7 @@
   style="width: 100%; height: 600px;"
   [rowData]="eventLogService.events()"
   [columnDefs]="colDefs"
+  [getRowId]="getRowId"
   [isExternalFilterPresent]="isExternalFilterPresent"
   [doesExternalFilterPass]="doesExternalFilterPass"
   (gridReady)="onGridReady($event)" />

@@ -1,6 +1,7 @@
 package fr.an.projectanalysis.github.client;
 
 import fr.an.projectanalysis.github.configuration.GitHubSyncProperties;
+import fr.an.projectanalysis.util.HttpApiClientUtils;
 import lombok.extern.slf4j.Slf4j;
 import lombok.val;
 import org.springframework.stereotype.Component;
@@ -102,9 +103,9 @@ public class GitHubApiClient {
                 if (attempt > 5) {
                     throw e;
                 }
-                long backoff = exponentialBackoffMs(attempt);
+                long backoff = HttpApiClientUtils.exponentialBackoffMs(attempt);
                 log.warn("{} on {}, retry {} in {}ms", e, pathAndQuery, attempt, backoff);
-                sleep(backoff);
+                HttpApiClientUtils.sleep(backoff);
                 continue;
             }
             updateRateLimitStatus(resp);
@@ -116,13 +117,13 @@ public class GitHubApiClient {
             if (sc == 403 && isPrimaryRateLimitExhausted(resp) && attempt <= 5) {
                 long backoff = primaryRateLimitResetMs(resp);
                 log.warn("HTTP {} on {}, GitHub primary rate limit exhausted, retry {} in {}ms", sc, pathAndQuery, attempt, backoff);
-                sleep(backoff);
+                HttpApiClientUtils.sleep(backoff);
                 continue;
             }
             if ((sc == 403 || sc == 429 || sc >= 500) && attempt <= 5) {
-                long backoff = retryAfterMs(resp, attempt);
+                long backoff = HttpApiClientUtils.retryAfterMs(resp, attempt);
                 log.warn("HTTP {} on {}, retry {} in {}ms", sc, pathAndQuery, attempt, backoff);
-                sleep(backoff);
+                HttpApiClientUtils.sleep(backoff);
                 continue;
             }
             throw new GitHubApiException(sc, "HTTP " + sc + " on " + pathAndQuery + " : "
@@ -155,13 +156,13 @@ public class GitHubApiClient {
     }
 
     private void updateRateLimitStatus(HttpResponse<?> resp) {
+        Instant now = Instant.now();
         rateLimitStatus.updateAndGet(prev -> new RateLimitStatus(
                 resp.headers().firstValue("X-RateLimit-Remaining")
                         .map(s -> Integer.parseInt(s.trim())).orElse(prev.rateLimitRemaining()),
                 resp.headers().firstValue("X-RateLimit-Reset")
                         .map(s -> Instant.ofEpochSecond(Long.parseLong(s.trim()))).orElse(prev.rateLimitReset()),
-                resp.headers().firstValue("Retry-After")
-                        .map(s -> Instant.now().plusSeconds(Long.parseLong(s.trim()))).orElse(null)));
+                HttpApiClientUtils.retryAfter(resp, now).map(now::plus).orElse(null)));
     }
 
     private static boolean isPrimaryRateLimitExhausted(HttpResponse<?> resp) {
@@ -176,22 +177,8 @@ public class GitHubApiClient {
                 .orElse(60_000L);
     }
 
-    private static long retryAfterMs(HttpResponse<?> resp, int attempt) {
-        return resp.headers().firstValue("Retry-After")
-                .map(s -> Long.parseLong(s.trim()) * 1000L)
-                .orElseGet(() -> exponentialBackoffMs(attempt));
-    }
-
-    private static long exponentialBackoffMs(int attempt) {
-        return Math.min(60_000, 1000L * (1L << attempt)); // 2s,4s,8s,...
-    }
-
     private static void sleepUntil(Instant instant) {
-        sleep(Math.max(0, instant.toEpochMilli() - System.currentTimeMillis()) + 1000);
-    }
-
-    private static void sleep(long ms) {
-        try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        HttpApiClientUtils.sleep(Math.max(0, instant.toEpochMilli() - System.currentTimeMillis()) + 1000);
     }
 
 }

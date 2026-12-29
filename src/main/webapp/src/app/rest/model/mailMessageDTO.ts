@@ -21,5 +21,6 @@ export interface MailMessageDTO {
     date?: string;
     bodyText?: string;
     annotated?: MailMessageExtraFieldsDTO;
+    readonly version?: string;
 }
 

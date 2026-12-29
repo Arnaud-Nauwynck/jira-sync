@@ -2,10 +2,10 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { NgbCollapseModule } from '@ng-bootstrap/ng-bootstrap';
 import { MailMessageCriteriaDTO } from '../../rest';
-import { TextContainsFilter } from '../../jira/issues-search-page/filters/text-contains-filter';
-import { NumberRangeFilter } from '../../jira/issues-search-page/filters/number-range-filter';
-import { DateRangeFilter } from '../../jira/issues-search-page/filters/date-range-filter';
-import { AvailabilityFilter, AvailabilityFilterComponent } from '../../jira/issues-search-page/filters/availability-filter';
+import { TextContainsFilter } from '../../shared/filters/text-contains-filter';
+import { NumberRangeFilter } from '../../shared/filters/number-range-filter';
+import { DateRangeFilter } from '../../shared/filters/date-range-filter';
+import { AvailabilityFilter, AvailabilityFilterComponent } from '../../shared/filters/availability-filter';
 import { clearCriteriaFields } from '../../utils/clear-criteria';
 
 const RECENT_LIMIT = 50;

@@ -1,6 +1,6 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { AgGridAngular } from 'ag-grid-angular';
-import type { ColDef, GridApi, GridReadyEvent, IRowNode } from 'ag-grid-community';
+import type { ColDef, GetRowIdParams, GridApi, GridReadyEvent, IRowNode } from 'ag-grid-community';
 import { MailMessageCriteriaDTO, MailMessageDTO } from '../../rest';
 import { MailingListCriteria } from '../service/MailingListCriteria';
 import { ResizableHeightDirective } from '../../utils/resizable-height.directive';
@@ -19,6 +19,9 @@ export class MailMessageListView {
   @Output() readonly rowSelected = new EventEmitter<MailMessageDTO>();
 
   // Column Definitions: Defines the columns to be displayed.
+  // Stable row id: the mail Message-ID header identifies a message, so refreshes keep selection and scroll position.
+  getRowId = (params: GetRowIdParams<MailMessageDTO>) => String(params.data.messageId);
+
   colDefs: ColDef<MailMessageDTO>[] = [
     { headerName: 'Date', field: 'date', width: 160,
       cellStyle: { cursor: 'pointer', textDecoration: 'underline' },

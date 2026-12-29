@@ -18,5 +18,6 @@ export interface JiraIssueDTO {
     fields?: IssueFieldsDTO;
     histories?: Array<IssueHistoryDTO>;
     annotated?: IssueExtraFieldsDTO;
+    readonly version?: string;
 }
 

@@ -1,6 +1,6 @@
 <nav class="navbar navbar-expand-lg bg-body-tertiary">
   <div class="container-fluid">
-    <a class="navbar-brand" href="#">Jira-Sync</a>
+    <a class="navbar-brand" routerLink="/">Jira-Sync</a>
     <button
       class="navbar-toggler"
       type="button"
@@ -18,64 +18,54 @@
         </li>
 
         <li class="nav-item">
-          <a class="nav-link" routerLink="/issues" ngbDropdownItem>Issues</a>
+          <a class="nav-link" routerLink="/issues" routerLinkActive="active" ngbDropdownItem>Issues</a>
         </li>
 
         <li class="nav-item">
-          <a class="nav-link" routerLink="/issues-timeline" ngbDropdownItem>Issues Timeline</a>
+          <a class="nav-link" routerLink="/issues-timeline" routerLinkActive="active" ngbDropdownItem>Issues Timeline</a>
         </li>
 
         <li class="nav-item">
-          <a class="nav-link" routerLink="/issues-board" ngbDropdownItem>Issues Board</a>
+          <a class="nav-link" routerLink="/issues-board" routerLinkActive="active" ngbDropdownItem>Issues Board</a>
         </li>
 
         <li class="nav-item">
-          <a class="nav-link" routerLink="/github-pull-requests" ngbDropdownItem>Github PR</a>
+          <a class="nav-link" routerLink="/github-pull-requests" routerLinkActive="active" ngbDropdownItem>Github PR</a>
         </li>
 
         <li class="nav-item">
-          <a class="nav-link" routerLink="/mailing-list" ngbDropdownItem>Mailing List</a>
+          <a class="nav-link" routerLink="/mailing-list" routerLinkActive="active" ngbDropdownItem>Mailing List</a>
         </li>
 
         <li class="nav-item">
-          <a class="nav-link" routerLink="/event-log" ngbDropdownItem>Recent Activity</a>
+          <a class="nav-link" routerLink="/event-log" routerLinkActive="active" ngbDropdownItem>Recent Activity</a>
         </li>
 
         <li class="nav-item" ngbDropdown>
-          <a class="nav-link dropdown-toggle" href="#" role="button" ngbDropdownToggle>
+          <button type="button" class="nav-link dropdown-toggle" ngbDropdownToggle>
             Statistics
-          </a>
+          </button>
           <ul class="dropdown-menu" ngbDropdownMenu>
-            <li><a class="dropdown-item" routerLink="/user-issue-stats" ngbDropdownItem>User Stats</a></li>
-            <li><a class="dropdown-item" routerLink="/user-pr-stats" ngbDropdownItem>Github PR Stats</a></li>
-            <li><a class="dropdown-item" routerLink="/user-mail-message-stats" ngbDropdownItem>MailingList Stats</a></li>
+            <li><a class="dropdown-item" routerLink="/user-issue-stats" routerLinkActive="active" ngbDropdownItem>User Stats</a></li>
+            <li><a class="dropdown-item" routerLink="/user-pr-stats" routerLinkActive="active" ngbDropdownItem>Github PR Stats</a></li>
+            <li><a class="dropdown-item" routerLink="/user-mail-message-stats" routerLinkActive="active" ngbDropdownItem>MailingList Stats</a></li>
             <li><hr class="dropdown-divider"></li>
-            <li><a class="dropdown-item" routerLink="/user-activity-chart" ngbDropdownItem>User Activity Chart</a></li>
-            <li><a class="dropdown-item" routerLink="/pr-distribution-chart" ngbDropdownItem>PR Distribution Chart</a></li>
+            <li><a class="dropdown-item" routerLink="/user-activity-chart" routerLinkActive="active" ngbDropdownItem>User Activity Chart</a></li>
+            <li><a class="dropdown-item" routerLink="/pr-distribution-chart" routerLinkActive="active" ngbDropdownItem>PR Distribution Chart</a></li>
           </ul>
         </li>
 
-<!--
         <li class="nav-item" ngbDropdown>
-          <a class="nav-link dropdown-toggle" href="#" role="button" ngbDropdownToggle>
-            Misc
-          </a>
-          <ul class="dropdown-menu" ngbDropdownMenu>
-          </ul>
-        </li>
--->
-
-        <li class="nav-item" ngbDropdown>
-          <a class="nav-link dropdown-toggle" href="#" role="button" ngbDropdownToggle>
+          <button type="button" class="nav-link dropdown-toggle" ngbDropdownToggle>
             Help
-          </a>
+          </button>
           <ul class="dropdown-menu" ngbDropdownMenu>
-            <li><a class="dropdown-item" routerLink="/sources-sync" ngbDropdownItem>Sources Sync</a></li>
-            <li><a class="dropdown-item" routerLink="/github-rate-limit" ngbDropdownItem>Github Rate Limit</a></li>
-            <li><a class="dropdown-item" routerLink="/claude-code-running-batches" ngbDropdownItem>Claude Code Running Batches</a></li>
-            <li><a class="dropdown-item" routerLink="/claude-code-batches" ngbDropdownItem>Claude Code Batches</a></li>
+            <li><a class="dropdown-item" routerLink="/sources-sync" routerLinkActive="active" ngbDropdownItem>Sources Sync</a></li>
+            <li><a class="dropdown-item" routerLink="/github-rate-limit" routerLinkActive="active" ngbDropdownItem>Github Rate Limit</a></li>
+            <li><a class="dropdown-item" routerLink="/claude-code-running-batches" routerLinkActive="active" ngbDropdownItem>Claude Code Running Batches</a></li>
+            <li><a class="dropdown-item" routerLink="/claude-code-batches" routerLinkActive="active" ngbDropdownItem>Claude Code Batches</a></li>
             <li><hr class="dropdown-divider"></li>
-            <li><a class="dropdown-item" routerLink="/about" ngbDropdownItem>About</a></li>
+            <li><a class="dropdown-item" routerLink="/about" routerLinkActive="active" ngbDropdownItem>About</a></li>
           </ul>
         </li>
 

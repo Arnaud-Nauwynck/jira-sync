@@ -278,6 +278,7 @@ public class JiraIssueRepository {
             if (loaded.partitionStats != null) {
                 partitionStats.putAll(loaded.partitionStats);
             }
+            reconcileLoadedPartitionStats();
             partitionStatsLoaded = true;
             return;
         }
@@ -286,6 +287,24 @@ public class JiraIssueRepository {
         }
         partitionStatsLoaded = true;
         writePartitionStatsFile();
+    }
+
+    /** Corrects the stats read from {@value #STATS_FILE}, which can lag behind the partitions after an
+     * interrupted sync: a partition absent from the stats, or with pending changes not yet compacted, is
+     * recomputed (loading it); entries of partitions no longer on disk are dropped. Other partitions keep
+     * their cheap, stats-only load. */
+    private void reconcileLoadedPartitionStats() {
+        List<Integer> yearsOnDisk = findAllPartitionYears();
+        boolean changed = partitionStats.keySet().retainAll(yearsOnDisk);
+        for (int year : yearsOnDisk) {
+            if (!partitionStats.containsKey(year) || YearPartitionUtils.hasPendingChanges(baseDir, year)) {
+                partitionStats.put(year, recomputePartitionStats(year));
+                changed = true;
+            }
+        }
+        if (changed) {
+            writePartitionStatsFile();
+        }
     }
 
     private PartitionIndexes recomputePartitionStats(int year) {
@@ -557,13 +576,17 @@ public class JiraIssueRepository {
                     JiraIssueDTO prev = issueByKey.get(key);
                     if (prev != null) {
                         prev.setAnnotated(newAnnotation);
-                    } // else should not occur, ignore anyway
+                    } else {
+                        keepOrphanChange(file, line);
+                    }
                 } else if (rec instanceof RemoveAnnotationSyncIssueChangeRecord chg) {
                     val key = chg.key;
                     JiraIssueDTO prev = issueByKey.get(key);
                     if (prev != null) {
                         prev.setAnnotated(null);
-                    } // else should not occur, ignore anyway
+                    } else {
+                        keepOrphanChange(file, line);
+                    }
                 } else {
                     log.warn("unexpected change type " + rec.getChange() + " in file '" + file + "' ... ignore");
                 }
@@ -571,6 +594,13 @@ public class JiraIssueRepository {
         } catch (IOException e) {
             throw new UncheckedIOException("failed to read changes log " + file, e);
         }
+    }
+
+    /** An annotation change of an issue absent from this partition: keep it, compaction would lose it. */
+    private void keepOrphanChange(Path changesFile, String line) {
+        log.warn("No issue for a change of {}, keeping it in {}, line:\n{}",
+                changesFile, RejectedChangeLines.REJECTED_FILE, line);
+        RejectedChangeLines.keep(changesFile, line);
     }
 
     private void appendChange(int year, IssueChangeRecord chgRecord) {

@@ -344,6 +344,13 @@ public class MailMessageRepository {
                 log.warn("failed to read {}, recomputing from partitions", statsFile, e);
             }
         }
+        recomputePartitionStatsFromPartitions();
+        partitionCountsLoaded = true;
+        writePartitionCountsFile();
+    }
+
+    /** Recounts {@link #partitionCounts} and {@link #senderStats} from the partitions on disk, from scratch. */
+    private void recomputePartitionStatsFromPartitions() {
         // a previous attempt may have failed half-way on a damaged partition: do not count twice
         partitionCounts.clear();
         senderStats.clear();
@@ -354,8 +361,6 @@ public class MailMessageRepository {
                 senderStats.computeIfAbsent(senderOf(msg), s -> new SenderStats()).addDate(msg.date);
             }
         }
-        partitionCountsLoaded = true;
-        writePartitionCountsFile();
     }
 
     private void writePartitionCountsFile() {
@@ -441,6 +446,42 @@ public class MailMessageRepository {
                 msg -> new RemoveAnnotationMailMessageChangeRecord(msg.messageId));
     }
 
+    /** Returns the plain Message-ID of a key, without the "{yyyy-MM-dd}-" prefix of the UI "Open As Page" link. */
+    public static String stripDatePrefix(String key) {
+        Matcher m = DATE_PREFIXED_KEY.matcher(key);
+        return m.matches() ? m.group(2) : key;
+    }
+
+    /**
+     * Re-applies an annotation recovered from a rejected change line, to the partition actually holding the
+     * message (the key may carry a date prefix). Not applied, and returns false, if the message is absent or
+     * already has an annotation, which is newer than the recovered one and must not be overwritten.
+     */
+    public boolean recoverAnnotation(String key, MailMessageExtraFieldsDTO annotated) {
+        Location location = locate(stripDatePrefix(key));
+        if (location == null) {
+            return false;
+        }
+        String month = location.month();
+        String messageId = location.message().messageId;
+        MailMessageDTO applied = partition(month).write(map -> {
+            MailMessageDTO current = map.get(messageId);
+            if (current == null || current.annotated != null) {
+                return null;
+            }
+            MailMessageDTO copy = mapper.readValue(mapper.writeValueAsString(current), MailMessageDTO.class);
+            copy.annotated = annotated;
+            appendChange(month, new UpdateAnnotationMailMessageChangeRecord(messageId, annotated));
+            map.put(messageId, copy);
+            return copy;
+        });
+        if (applied == null) {
+            return false;
+        }
+        fireChange(applied.messageId, applied.subject, "updateAnnotation");
+        return true;
+    }
+
     private void replaceAnnotation(String key, String changeType, Consumer<MailMessageDTO> change,
             Function<MailMessageDTO, MailMessageChangeRecord> toChangeRecord) {
         Location location = locate(key);
@@ -463,6 +504,7 @@ public class MailMessageRepository {
         updatePartitionCount(month);
     }
 
+    /** Compacts all partitions, then recounts the stats from the partitions so any earlier drift is healed. */
     public void compactAll() {
         for (String month : findAllPartitionMonths()) {
             try {
@@ -470,6 +512,16 @@ public class MailMessageRepository {
             } catch (Exception ex) {
                 log.error("Failed to compact partition {}, continuing with the others", partitionDirName(month), ex);
             }
+        }
+        rebuildPartitionStats();
+    }
+
+    /** Recounts and re-persists {@link #partitionCounts} and {@link #senderStats} from the partitions on disk. */
+    private void rebuildPartitionStats() {
+        ensurePartitionCountsLoaded();
+        synchronized (this) {
+            recomputePartitionStatsFromPartitions();
+            writePartitionCountsFile();
         }
     }
 
@@ -722,7 +774,8 @@ public class MailMessageRepository {
         return partitionDir(month).resolve(SNAPSHOT_FILE);
     }
 
-    private Path changesFile(String month) {
+    /** Path of the changes log of a partition (its rejected lines are kept next to it, see {@link RejectedChangeLines}). */
+    public Path changesFile(String month) {
         return partitionDir(month).resolve(CHANGES_FILE);
     }
 

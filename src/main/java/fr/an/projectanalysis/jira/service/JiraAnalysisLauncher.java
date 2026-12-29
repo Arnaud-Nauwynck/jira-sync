@@ -34,6 +34,9 @@ public class JiraAnalysisLauncher {
 
     public @NonNull ClaudeCodePromptRunningBatch launchClaudeJiraAnalysisOrSkip(String jiraKey) throws IOException {
         JiraIssueDTO issue = jiraIssueRepository.findByKey(jiraKey);
+        if (issue == null) {
+            throw new JiraIssueNotFoundException(jiraKey);
+        }
         return launchClaudeJiraAnalysisOrSkip(issue);
     }
 

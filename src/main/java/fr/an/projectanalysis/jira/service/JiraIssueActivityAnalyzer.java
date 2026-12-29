@@ -2,6 +2,7 @@ package fr.an.projectanalysis.jira.service;
 
 import fr.an.projectanalysis.jira.rest.dtos.JiraIssueDTO;
 import fr.an.projectanalysis.rest.dtos.JiraUserActivityStatsDTO;
+import fr.an.projectanalysis.util.ActivityMonthRange;
 import fr.an.projectanalysis.util.DateTimeUtils;
 
 import java.util.List;
@@ -30,31 +31,37 @@ public final class JiraIssueActivityAnalyzer {
     private JiraIssueActivityAnalyzer() {
     }
 
-    public static void contribute(Map<String, JiraUserActivityStatsDTO> acc, JiraIssueDTO issue) {
+    /** Adds the events of the issue that occurred within {@code range} into {@code acc}; events outside it are ignored. */
+    public static void contribute(Map<String, JiraUserActivityStatsDTO> acc, JiraIssueDTO issue, ActivityMonthRange range) {
         JiraIssueDTO.IssueFieldsDTO fields = issue.fields;
         if (fields == null) {
+            return;
+        }
+        // no event is later than the issue's last update: skip the issue when that is before the range
+        if (range.isBeforeStart(DateTimeUtils.monthOf(fields.updated))) {
             return;
         }
         String creator = JiraIssueCriteria.creatorOf(issue);
 
         String createdMonth = DateTimeUtils.monthOf(fields.created);
-        if (createdMonth != null) {
+        if (range.contains(createdMonth)) {
             statsOf(acc, creator).addJiraIssueCreated(createdMonth);
         }
 
         if (fields.comments != null) {
             for (JiraIssueDTO.IssueCommentDTO comment : fields.comments) {
                 String month = DateTimeUtils.monthOf(comment.created);
-                if (month != null) {
+                if (range.contains(month)) {
                     statsOf(acc, orFallback(comment.author, creator)).addJiraIssueCommented(month);
                 }
             }
         }
 
-        contributeHistories(acc, issue, creator);
+        contributeHistories(acc, issue, creator, range);
     }
 
-    private static void contributeHistories(Map<String, JiraUserActivityStatsDTO> acc, JiraIssueDTO issue, String creator) {
+    private static void contributeHistories(Map<String, JiraUserActivityStatsDTO> acc, JiraIssueDTO issue, String creator,
+            ActivityMonthRange range) {
         List<JiraIssueDTO.IssueHistoryDTO> histories = issue.histories;
         if (histories == null) {
             return;
@@ -65,7 +72,7 @@ public final class JiraIssueActivityAnalyzer {
                 continue;
             }
             String month = DateTimeUtils.monthOf(history.created);
-            if (month == null) {
+            if (!range.contains(month)) {
                 continue;
             }
             String author = orFallback(history.author, creator);

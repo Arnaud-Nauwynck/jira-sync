@@ -15,7 +15,9 @@ import fr.an.projectanalysis.github.rest.dtos.YearCountDTO;
 import fr.an.projectanalysis.rest.dtos.GithubUserActivityStatsDTO;
 import fr.an.projectanalysis.util.CompareIdsUtils;
 import fr.an.projectanalysis.util.CompareIdsUtils.CompareIdsResult;
+import fr.an.projectanalysis.util.ActivityMonthRange;
 import fr.an.projectanalysis.util.CritUtils;
+import fr.an.projectanalysis.util.YearPartitionUtils;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -246,10 +248,13 @@ public class GitHubPullRequestService {
         return tmp.values();
     }
 
-    /** Adds the create/comment/update/merge/close events of the PRs created between fromYear and toYear
-     * (inclusive) into {@code acc}, keyed by the user who performed each event and its month. */
+    /** Adds the create/comment/update/merge/close events occurring between fromYear and toYear (inclusive) into {@code acc},
+     * keyed by the user who performed each event and its month. Events can be later than their PR's creation year,
+     * so every partition created up to toYear is scanned, including the unknown one (the lowest partition). */
     public void contributeUserActivityStats(Map<String, GithubUserActivityStatsDTO> acc, int fromYear, int toYear) {
-        repository.scanPullRequests(fromYear, toYear, (year, pr) -> GitHubPullRequestActivityAnalyzer.contribute(acc, pr));
+        ActivityMonthRange range = ActivityMonthRange.ofYears(fromYear, toYear);
+        repository.scanPullRequests(YearPartitionUtils.UNKNOWN_YEAR, toYear,
+                (year, pr) -> GitHubPullRequestActivityAnalyzer.contribute(acc, pr, range));
     }
 
     /** Lists the annotations of PRs created between fromYear and toYear (inclusive), skipping un-annotated ones. */

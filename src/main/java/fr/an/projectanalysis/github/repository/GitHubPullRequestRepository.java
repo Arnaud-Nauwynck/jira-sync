@@ -316,12 +316,31 @@ public class GitHubPullRequestRepository {
             if (loaded.partitionStats != null) {
                 partitionStats.putAll(loaded.partitionStats);
             }
+            reconcileLoadedPartitionStats();
             partitionStatsLoaded = true;
             return;
         }
         recomputeAllPartitionStats();
         partitionStatsLoaded = true;
         writePartitionStatsFile();
+    }
+
+    /** Corrects the stats read from {@value #STATS_FILE}, which can lag behind the partitions after an
+     * interrupted sync: a partition absent from the stats, or with pending changes not yet compacted, is
+     * recomputed (loading it); entries of partitions no longer on disk are dropped. Other partitions keep
+     * their cheap, stats-only load. */
+    private void reconcileLoadedPartitionStats() {
+        List<Integer> yearsOnDisk = findAllPartitionYears();
+        boolean changed = partitionStats.keySet().retainAll(yearsOnDisk);
+        for (int year : yearsOnDisk) {
+            if (!partitionStats.containsKey(year) || YearPartitionUtils.hasPendingChanges(baseDir, year)) {
+                partitionStats.put(year, recomputePartitionStats(year));
+                changed = true;
+            }
+        }
+        if (changed) {
+            writePartitionStatsFile();
+        }
     }
 
     private void recomputeAllPartitionStats() {
@@ -550,12 +569,16 @@ public class GitHubPullRequestRepository {
                     GitHubPullRequestDTO prev = prByNumber.get(chg.number);
                     if (prev != null) {
                         prev.annotated = chg.annotated;
-                    } // else should not occur, ignore anyway
+                    } else {
+                        keepOrphanChange(file, line);
+                    }
                 } else if (rec instanceof RemoveAnnotationPullRequestChangeRecord chg) {
                     GitHubPullRequestDTO prev = prByNumber.get(chg.number);
                     if (prev != null) {
                         prev.annotated = null;
-                    } // else should not occur, ignore anyway
+                    } else {
+                        keepOrphanChange(file, line);
+                    }
                 } else {
                     log.warn("unexpected change type " + rec.getChange() + " in file '" + file + "' ... ignore");
                 }
@@ -563,6 +586,13 @@ public class GitHubPullRequestRepository {
         } catch (IOException e) {
             throw new UncheckedIOException("failed to read changes log " + file, e);
         }
+    }
+
+    /** An annotation change of a PR absent from this partition: keep it, compaction would lose it. */
+    private void keepOrphanChange(Path changesFile, String line) {
+        log.warn("No pull request for a change of {}, keeping it in {}, line:\n{}",
+                changesFile, RejectedChangeLines.REJECTED_FILE, line);
+        RejectedChangeLines.keep(changesFile, line);
     }
 
     private void appendChange(int year, PullRequestChangeRecord chgRecord) {

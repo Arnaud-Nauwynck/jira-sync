@@ -1,12 +1,9 @@
-import { Injectable, computed, signal } from '@angular/core';
-import { Observable, map, of, switchMap, tap } from 'rxjs';
-import { MailMessageCriteriaDTO, MailMessageIdAndLastUpdateTimeDTO, MailMessagePartitionStatsDTO, MailMessageDTO, MailMessagesService, NearbyMailMessagesDTO } from '../../rest';
-import { EntityCache } from '../../utils/entity-cache';
+import { Injectable } from '@angular/core';
+import { Observable, map } from 'rxjs';
+import { MailMessageCriteriaDTO, MailMessageDTO, MailMessagePartitionStatsDTO, MailMessagesService, NearbyMailMessagesDTO } from '../../rest';
 import { extractMessageId } from '../../utils/mail-message-id';
-import { sameCriteria } from '../../utils/same-criteria';
+import { IdAndVersion, SearchDataService } from '../../utils/search-data-service';
 import { MailingListCriteria } from '../service/MailingListCriteria';
-
-const DEFAULT_LIMIT = 5000;
 
 // Date of a message, as a comparable number; messages without a parsable Date sort last in a
 // descending order. Unlike a jira issue key or a github PR number, a Message-ID carries no order at
@@ -17,45 +14,62 @@ function timeOf(message: MailMessageDTO | undefined): number {
 }
 
 @Injectable({ providedIn: 'root' })
-export class MailMessagesDataService {
+export class MailMessagesDataService extends SearchDataService<string, MailMessageDTO, MailMessageCriteriaDTO, MailMessagePartitionStatsDTO> {
 
-  // Search criteria (and fetch limit) of the mailing-list search page, edited in-place by the criteria view.
-  // Held here, in this root-scoped service, so they are not lost when navigating away from and back to the page.
-  readonly criteria: MailMessageCriteriaDTO = {
-    analysisAvailability: 'any',
-    developmentWorkAvailability: 'any',
-    personalInterrestAvailability: 'any',
-  };
+  protected readonly label = 'mailing-list';
 
-  limit = DEFAULT_LIMIT;
+  constructor(private mailMessagesService: MailMessagesService) {
+    // Search criteria of the mailing-list search page, held here, in this root-scoped service, so they are not lost
+    // when navigating away from and back to the page.
+    super({
+      analysisAvailability: 'any',
+      developmentWorkAvailability: 'any',
+      personalInterrestAvailability: 'any',
+    });
+  }
 
-  // Every message fetched from the server so far, so that changing the criteria only downloads the
-  // messages newly matched, and not the ones already held (see query()).
-  private readonly cache = new EntityCache<string, MailMessageDTO>((message) => message.messageId!);
+  protected idOf(message: MailMessageDTO): string {
+    return message.messageId!;
+  }
 
-  // Message-IDs of the messages matching the last searched criteria, ordered by Date descending.
-  private readonly resultIds = signal<string[]>([]);
+  protected versionOf(message: MailMessageDTO): string | undefined {
+    return message.version;
+  }
 
-  // Row Data: the messages of the last search, shared with anyone injecting this service.
-  readonly messages = computed<MailMessageDTO[]>(() => {
-    this.cache.version(); // re-evaluate whenever the cached messages change, and not only the result ids
-    return this.cache.getAll(this.resultIds());
-  });
+  protected matches(criteria: MailMessageCriteriaDTO, message: MailMessageDTO): boolean {
+    return MailingListCriteria.match(criteria, message);
+  }
 
-  // Snapshot (deep copy) of the criteria, and the limit, that produced the current `messages` result list:
-  // a copy, because `criteria` is a mutable object that the criteria view keeps editing in place.
-  readonly lastCriteria = signal<MailMessageCriteriaDTO | undefined>(undefined);
-  readonly lastLimit = signal<number>(DEFAULT_LIMIT);
+  /** Orders the messages by Date, descending: the ids carry no order of their own. */
+  protected sortIds(messageIds: string[]): void {
+    messageIds.sort((left, right) => timeOf(this.cache.get(right)) - timeOf(this.cache.get(left)));
+  }
 
-  // Count of locally-synced messages per "archived" (month) partition and per sender, loaded once and
-  // used to show how many messages are available versus how many currently match the search criteria.
-  readonly partitionStats = signal<MailMessagePartitionStatsDTO | undefined>(undefined);
+  protected queryEntities(criteria: MailMessageCriteriaDTO, limit: number): Observable<MailMessageDTO[]> {
+    return this.mailMessagesService.queryMessages({ criteria, limit });
+  }
 
-  constructor(private mailMessagesService: MailMessagesService) {}
+  /** The server returns each id in its "{yyyy-MM-dd}-{messageId}" display form (see {@code MailMessageDTO#id()}),
+   * normalized back to the plain Message-ID right away, since that is what the cache is keyed by. */
+  protected queryIdsAndVersions(criteria: MailMessageCriteriaDTO, limit: number): Observable<IdAndVersion<string>[]> {
+    return this.mailMessagesService.queryMessageIdAndLastUpdateTimes({ criteria, limit })
+      .pipe(map((idAndTimes) => idAndTimes.map((idAndTime) => ({
+        id: extractMessageId(idAndTime.id!),
+        version: idAndTime.version,
+      }))));
+  }
 
-  /** True when the message is already held by the cache, and therefore worth refreshing. */
-  isCached(messageId: string): boolean {
-    return this.cache.has(extractMessageId(messageId));
+  protected fetchByIds(messageIds: string[]): Observable<MailMessageDTO[]> {
+    return this.mailMessagesService.findByIds(messageIds);
+  }
+
+  protected queryPartitionStats(): Observable<MailMessagePartitionStatsDTO> {
+    return this.mailMessagesService.queryPartitionStats();
+  }
+
+  /** Whether the message is held, whether given as a plain Message-ID or as a date-prefixed one. */
+  override isCached(messageId: string): boolean {
+    return super.isCached(extractMessageId(messageId));
   }
 
   /**
@@ -64,13 +78,8 @@ export class MailMessagesDataService {
    * through as-is to the server so it can load only the relevant partition.
    */
   findByMessageId(dateMessageIdOrMessageId: string): Observable<MailMessageDTO> {
-    const messageId = extractMessageId(dateMessageIdOrMessageId);
-    const cached = this.cache.get(messageId);
-    if (cached) {
-      return of(cached);
-    }
-    return this.mailMessagesService.findMessageByMessageId(dateMessageIdOrMessageId)
-      .pipe(tap((message) => this.cache.put(message)));
+    return this.findCachedOr(extractMessageId(dateMessageIdOrMessageId),
+        () => this.mailMessagesService.findMessageByMessageId(dateMessageIdOrMessageId));
   }
 
   /** Finds the Message-IDs of the messages nearest to the given one (by Date, overall and from the same sender). */
@@ -80,120 +89,7 @@ export class MailMessagesDataService {
 
   /** Re-fetches a message by messageId from the server, bypassing the cache, and updates it in the cache. */
   refreshByMessageId(messageId: string): Observable<MailMessageDTO> {
-    return this.mailMessagesService.findMessageByMessageId(messageId)
-      .pipe(tap((message) => this.cache.put(message)));
-  }
-
-  /** True when `messages` already holds the result of exactly this criteria+limit, so re-querying is useless. */
-  isUpToDate(criteria: MailMessageCriteriaDTO, limit: number): boolean {
-    const lastCriteria = this.lastCriteria();
-    return lastCriteria !== undefined && limit === this.lastLimit() && sameCriteria(lastCriteria, criteria);
-  }
-
-  /**
-   * Queries the messages matching the criteria: the returned (cold) Observable performs the query on
-   * subscription, and updates the cached `messages` signal with the result.
-   *
-   * Only what is not held yet, or whose cached copy has a different server version, is downloaded:
-   * - no result held yet: the full result is downloaded (see {@link queryFull});
-   * - otherwise: the matching ids and their versions are downloaded, and only the missing or outdated
-   *   messages are fetched (see {@link queryRefreshOutdated}). The version covers the annotations too,
-   *   so this picks up analyses or personal interests written after the message was cached, whatever the criteria.
-   *
-   * The criteria are copied at call time, not at subscription: later in-place edits do not affect this query.
-   */
-  query(criteria: MailMessageCriteriaDTO, limit = DEFAULT_LIMIT): Observable<MailMessageDTO[]> {
-    const snapshot = structuredClone(criteria);
-    if (this.lastCriteria() === undefined) {
-      return this.queryFull(snapshot, limit);
-    }
-    return this.queryRefreshOutdated(snapshot, limit);
-  }
-
-  /** Forces the next query() to re-download the full result, instead of refreshing the held one: to be
-   * called when the messages held by the server may have changed. */
-  invalidateDeltaBaseline() {
-    this.lastCriteria.set(undefined);
-  }
-
-  /** Loads the per-partition counts, once: they only change when re-syncing sources. */
-  loadPartitionStats() {
-    if (this.partitionStats()) {
-      return;
-    }
-    this.mailMessagesService.queryPartitionStats()
-      .subscribe({
-        next: (stats) => {
-          this.partitionStats.set(stats);
-        },
-        error: (err) => {
-          console.error('failed to load mailing-list partition stats', err)
-        },
-      });
-  }
-
-  /** Downloads the whole result: used for the first search, having nothing to compare with. */
-  private queryFull(criteria: MailMessageCriteriaDTO, limit: number): Observable<MailMessageDTO[]> {
-    return this.mailMessagesService.queryMessages({ criteria, limit })
-      .pipe(map((messages) => {
-        this.cache.putAll(messages);
-        return this.publishResult(messages.map((message) => message.messageId!), criteria, limit);
-      }));
-  }
-
-  /**
-   * Runs the search again: only the matching ids, each with the version of its message, are
-   * downloaded, and only the messages that are not cached yet, or whose cached copy has another
-   * version, are fetched.
-   *
-   * Nothing but the id+version list travels over the wire when nothing changed server-side.
-   *
-   * The server returns each id in its "{yyyy-MM-dd}-{messageId}" display form (see
-   * {@code MailMessageDTO#id()}); it is normalized back to the plain Message-ID right away, since
-   * that is what the cache and `resultIds` are keyed by.
-   */
-  private queryRefreshOutdated(criteria: MailMessageCriteriaDTO, limit: number): Observable<MailMessageDTO[]> {
-    return this.mailMessagesService.queryMessageIdAndLastUpdateTimes({ criteria, limit })
-      .pipe(
-        switchMap((idAndTimes) => {
-          const ids = idAndTimes.map((idAndTime) => extractMessageId(idAndTime.id!));
-          const outdatedIds = idAndTimes.filter((idAndTime) => this.isOutdated(idAndTime))
-              .map((idAndTime) => extractMessageId(idAndTime.id!));
-          return (outdatedIds.length === 0) ? of(ids)
-              : this.fetchIntoCache(outdatedIds).pipe(map(() => ids));
-        }),
-        map((ids) => this.publishResult(ids, criteria, limit)));
-  }
-
-  /** True when the message is not cached yet, or its cached copy has another server version. */
-  private isOutdated(idAndVersion: MailMessageIdAndLastUpdateTimeDTO): boolean {
-    const cached = this.cache.get(extractMessageId(idAndVersion.id!));
-    return cached === undefined || cached.version !== idAndVersion.version;
-  }
-
-  /** Fetches the messages having the given Message-IDs from the server, into the cache. */
-  private fetchIntoCache(ids: string[]): Observable<MailMessageDTO[]> {
-    return this.mailMessagesService.findByIds(ids)
-      .pipe(tap((messages) => this.cache.putAll(messages)));
-  }
-
-  /** Publishes the ids of a new result: sorting them here, and not in the query methods, is what
-   * makes the full and the delta query return the messages in the very same order.
-   *
-   * Re-applies the full criteria against the cached messages before publishing: the "refresh outdated"
-   * and "delta" query modes only ask the server to compare id sets, so a criteria the server matches
-   * more loosely than the client (or a field the client added that the server doesn't know about yet)
-   * would otherwise leak stale extra rows into the result. */
-  private publishResult(ids: string[], criteria: MailMessageCriteriaDTO, limit: number): MailMessageDTO[] {
-    const matchingIds = ids.filter((id) => {
-      const message = this.cache.get(id);
-      return message !== undefined && MailingListCriteria.match(criteria, message);
-    });
-    matchingIds.sort((left, right) => timeOf(this.cache.get(right)) - timeOf(this.cache.get(left)));
-    this.resultIds.set(matchingIds);
-    this.lastCriteria.set(criteria); // already a snapshot, see query()
-    this.lastLimit.set(limit);
-    return this.messages();
+    return this.fetchOneIntoCache(() => this.mailMessagesService.findMessageByMessageId(messageId));
   }
 
 }

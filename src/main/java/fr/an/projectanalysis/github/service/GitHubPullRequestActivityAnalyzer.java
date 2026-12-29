@@ -5,6 +5,7 @@ import fr.an.projectanalysis.github.rest.dtos.GitHubIssueEventDTO;
 import fr.an.projectanalysis.github.rest.dtos.GitHubPullRequestDTO;
 import fr.an.projectanalysis.github.rest.dtos.GitHubPullRequestReviewCommentDTO;
 import fr.an.projectanalysis.rest.dtos.GithubUserActivityStatsDTO;
+import fr.an.projectanalysis.util.ActivityMonthRange;
 import fr.an.projectanalysis.util.DateTimeUtils;
 
 import java.util.Map;
@@ -22,11 +23,16 @@ public final class GitHubPullRequestActivityAnalyzer {
     private GitHubPullRequestActivityAnalyzer() {
     }
 
-    public static void contribute(Map<String, GithubUserActivityStatsDTO> acc, GitHubPullRequestDTO pr) {
+    /** Adds the events of the PR that occurred within {@code range} into {@code acc}; events outside it are ignored. */
+    public static void contribute(Map<String, GithubUserActivityStatsDTO> acc, GitHubPullRequestDTO pr, ActivityMonthRange range) {
+        // no event is later than the PR's last update: skip the PR when that is before the range
+        if (range.isBeforeStart(DateTimeUtils.monthOf(pr.updatedAt))) {
+            return;
+        }
         String author = GitHubPrCriteria.authorOf(pr);
 
         String createdMonth = DateTimeUtils.monthOf(pr.createdAt);
-        if (createdMonth != null) {
+        if (range.contains(createdMonth)) {
             statsOf(acc, author).addGithubPullRequestCreated(createdMonth);
         }
 
@@ -34,30 +40,31 @@ public final class GitHubPullRequestActivityAnalyzer {
         // a single "updated" event is credited to the author when the PR's last-update timestamp
         // differs from its creation month.
         String updatedMonth = DateTimeUtils.monthOf(pr.updatedAt);
-        if (updatedMonth != null && !updatedMonth.equals(createdMonth)) {
+        if (range.contains(updatedMonth) && !updatedMonth.equals(createdMonth)) {
             statsOf(acc, author).addGithubPullRequestUpdated(updatedMonth);
         }
 
-        contributeComments(acc, pr, author);
+        contributeComments(acc, pr, author, range);
 
         if (pr.merged || (pr.mergedAt != null && !pr.mergedAt.isBlank())) {
             String month = DateTimeUtils.monthOf(pr.mergedAt);
-            if (month != null) {
+            if (range.contains(month)) {
                 statsOf(acc, orFallback(pr.mergedByLogin, author)).addGithubPullRequestMerged(month);
             }
         } else if (CLOSED_STATE.equalsIgnoreCase(pr.state) || (pr.closedAt != null && !pr.closedAt.isBlank())) {
             String month = DateTimeUtils.monthOf(pr.closedAt);
-            if (month != null) {
+            if (range.contains(month)) {
                 statsOf(acc, closerOf(pr, author)).addGithubPullRequestClosed(month);
             }
         }
     }
 
-    private static void contributeComments(Map<String, GithubUserActivityStatsDTO> acc, GitHubPullRequestDTO pr, String fallbackAuthor) {
+    private static void contributeComments(Map<String, GithubUserActivityStatsDTO> acc, GitHubPullRequestDTO pr,
+            String fallbackAuthor, ActivityMonthRange range) {
         if (pr.commentsData != null) {
             for (GitHubIssueCommentDTO comment : pr.commentsData) {
                 String month = DateTimeUtils.monthOf(comment.createdAt);
-                if (month != null) {
+                if (range.contains(month)) {
                     statsOf(acc, orFallback(comment.authorLogin, fallbackAuthor)).addGithubPullRequestCommented(month);
                 }
             }
@@ -65,7 +72,7 @@ public final class GitHubPullRequestActivityAnalyzer {
         if (pr.reviewCommentsData != null) {
             for (GitHubPullRequestReviewCommentDTO comment : pr.reviewCommentsData) {
                 String month = DateTimeUtils.monthOf(comment.createdAt);
-                if (month != null) {
+                if (range.contains(month)) {
                     statsOf(acc, orFallback(comment.authorLogin, fallbackAuthor)).addGithubPullRequestCommented(month);
                 }
             }

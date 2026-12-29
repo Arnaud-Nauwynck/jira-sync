@@ -53,5 +53,6 @@ export interface GitHubPullRequestDTO {
     issueEventsData?: Array<GitHubIssueEventDTO>;
     htmlUrl?: string;
     annotated?: GitHubPullRequestExtraFieldsDTO;
+    readonly version?: string;
 }
 

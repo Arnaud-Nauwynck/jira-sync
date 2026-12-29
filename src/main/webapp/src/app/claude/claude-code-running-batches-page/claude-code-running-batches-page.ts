@@ -1,6 +1,6 @@
 import { Component, OnDestroy, OnInit, signal } from '@angular/core';
 import { AgGridAngular } from 'ag-grid-angular';
-import type { CellClickedEvent, ColDef, GridApi, GridReadyEvent } from 'ag-grid-community';
+import type { CellClickedEvent, ColDef, GetRowIdParams } from 'ag-grid-community';
 import { EMPTY, Subscription, catchError, exhaustMap, tap, timer } from 'rxjs';
 import { ClaudeCodeService } from '../../rest/api/claudeCode.service';
 import { ResizableHeightDirective } from '../../utils/resizable-height.directive';
@@ -28,6 +28,9 @@ export class ClaudeCodeRunningBatchesPage implements OnInit, OnDestroy {
   // The call currently shown in the master-detail panel below the grid, or undefined when closed.
   readonly selectedCall = signal<ClaudeCodePromptRunningBatchDTO | undefined>(undefined);
 
+  // Stable row id: polled data replaces rows in place, so selection and scroll position survive a refresh.
+  getRowId = (params: GetRowIdParams<ClaudeCodePromptRunningBatchDTO>) => String(params.data.id);
+
   colDefs: ColDef<ClaudeCodePromptRunningBatchDTO>[] = [
     { headerName: 'Id', field: 'id', width: 160,
       cellStyle: { cursor: 'pointer', textDecoration: 'underline' },
@@ -43,8 +46,9 @@ export class ClaudeCodeRunningBatchesPage implements OnInit, OnDestroy {
       valueFormatter: (params) => this.formatTime(params.value),
     },
     { headerName: 'Elapsed', width: 110,
-      valueGetter: (params) => params.data?.startTime,
-      valueFormatter: (params) => this.formatElapsed(params.value),
+      // the getter returns the changing elapsed seconds, so each poll refreshes the cell (startTime alone never changes)
+      valueGetter: (params) => this.elapsedSeconds(params.data?.startTime),
+      valueFormatter: (params) => params.value != null ? params.value + 's' : '',
     },
     { headerName: 'Prompt', field: 'prompt', width: 300, flex: 1 },
     { headerName: 'Allowed Tools', width: 400,
@@ -52,7 +56,6 @@ export class ClaudeCodeRunningBatchesPage implements OnInit, OnDestroy {
     },
   ];
 
-  private gridApi?: GridApi<ClaudeCodePromptRunningBatchDTO>;
   private pollSubscription?: Subscription;
 
   constructor(private claudeCodeService: ClaudeCodeService) {}
@@ -107,18 +110,19 @@ export class ClaudeCodeRunningBatchesPage implements OnInit, OnDestroy {
     this.selectedCall.set(undefined);
   }
 
-  onGridReady(event: GridReadyEvent<ClaudeCodePromptRunningBatchDTO>) {
-    this.gridApi = event.api;
-  }
-
   formatTime(startTime: number | undefined): string {
     return startTime != null ? new Date(startTime).toLocaleString() : '';
   }
 
-  formatElapsed(startTime: number | undefined): string {
+  elapsedSeconds(startTime: number | undefined): number | undefined {
     if (startTime == null) {
-      return '';
+      return undefined;
     }
-    return Math.max(0, Math.round((Date.now() - startTime) / 1000)) + 's';
+    return Math.max(0, Math.round((Date.now() - startTime) / 1000));
+  }
+
+  formatElapsed(startTime: number | undefined): string {
+    const seconds = this.elapsedSeconds(startTime);
+    return seconds != null ? seconds + 's' : '';
   }
 }

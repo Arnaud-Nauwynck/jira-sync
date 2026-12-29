@@ -11,6 +11,6 @@
 
 export interface MailMessageIdAndLastUpdateTimeDTO { 
     id?: string;
-    t?: number;
+    version?: string;
 }
 

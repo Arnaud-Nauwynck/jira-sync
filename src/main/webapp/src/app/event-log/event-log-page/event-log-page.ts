@@ -1,10 +1,9 @@
 import { Component, OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { AgGridAngular } from 'ag-grid-angular';
-import type { ColDef, GridApi, GridReadyEvent, IRowNode } from 'ag-grid-community';
+import type { ColDef, GetRowIdParams, GridApi, GridReadyEvent, IRowNode } from 'ag-grid-community';
 import {ChangeLogEvent, GithubPRChange, JiraIssueChange, MailingListChange} from '../../rest';
 import { EventLogService } from '../event-log.service';
-import {Crit} from '../../utils/Crit';
 
 interface EventTypeOption {
   value: string;
@@ -35,6 +34,9 @@ export class EventLogPage implements OnInit, OnDestroy {
   filterChangeType = '';
   filterText = '';
 
+  // Stable row id: each change-log event has a unique sequence number, so polled refreshes keep selection and scroll.
+  getRowId = (params: GetRowIdParams<ChangeLogEvent>) => String(params.data.seq);
+
   colDefs: ColDef<ChangeLogEvent>[] = [
     { headerName: 'Time', field: 'timestamp', width: 200,
       valueFormatter: (params) => this.formatTimestamp(params.value),
@@ -42,7 +44,9 @@ export class EventLogPage implements OnInit, OnDestroy {
     { headerName: 'Type', width: 110,
       valueGetter: (params) => this.typeLabel(params.data!),
     },
-    // { headerName: 'Change', field: 'changeType', width: 130 },
+    { headerName: 'Change', width: 130,
+      valueGetter: (params) => this.changeTypeOf(params.data!),
+    },
     { headerName: 'Entity', width: 140,
       valueGetter: (params) => this.entityOf(params.data!),
     },
@@ -91,21 +95,34 @@ export class EventLogPage implements OnInit, OnDestroy {
     if (this.filterEventType && event.eventType !== this.filterEventType) {
       return false;
     }
-    // if (this.filterChangeType && event.changeType !== this.filterChangeType) {
-    //   return false;
-    // }
-    // const text = this.filterText.trim().toLowerCase();
-    // if (text) {
-    //   const haystack = `${this.entityOf(event)} ${this.detailsOf(event)}`.toLowerCase();
-    //   if (!haystack.includes(text)) {
-    //     return false;
-    //   }
-    // }
+    if (this.filterChangeType && this.changeTypeOf(event) !== this.filterChangeType) {
+      return false;
+    }
+    const text = this.filterText.trim().toLowerCase();
+    if (text) {
+      const haystack = `${this.entityOf(event)} ${this.detailsOf(event)}`.toLowerCase();
+      if (!haystack.includes(text)) {
+        return false;
+      }
+    }
     return true;
   };
 
   typeLabel(event: ChangeLogEvent): string {
     return EVENT_TYPE_OPTIONS.find((o) => o.value === event?.eventType)?.label ?? (event?.eventType ?? '');
+  }
+
+  /** Returns the change type ('create', 'update', ...) for the subtypes that carry one, else ''. */
+  changeTypeOf(event: ChangeLogEvent): string {
+    switch (event?.eventType) {
+      case 'jiraIssue':
+        return (<JiraIssueChange>event).changeType ?? '';
+      case 'githubPR':
+        return (<GithubPRChange>event).changeType ?? '';
+      case 'mailingList':
+        return (<MailingListChange>event).changeType ?? '';
+      default: return '';
+    }
   }
 
   entityOf(event: ChangeLogEvent): string {

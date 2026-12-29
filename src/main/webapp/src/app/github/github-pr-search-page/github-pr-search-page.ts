@@ -7,7 +7,7 @@ import { GithubPullRequestsDataService } from '../service/github-pull-requests-d
 import { GithubPrView } from '../github-pr-view/github-pr-view';
 import { GithubPrListView } from '../github-pr-list-view/github-pr-list-view';
 import { GithubPrSearchCriteriaView, GithubPrSearchMode } from '../github-pr-search-criteria-view/github-pr-search-criteria-view';
-import { SearchStatsBar } from '../../jira/issues-search-page/filters/search-stats-bar';
+import { SearchStatsBar } from '../../shared/filters/search-stats-bar';
 import { applyQueryParamsToCriteria, criteriaToQueryParams } from '../../utils/criteria-query-params';
 import { httpErrorMessage } from '../../utils/http-error-message';
 
@@ -92,7 +92,7 @@ export class GithubPrSearchPage implements OnInit {
         takeUntilDestroyed())
       .subscribe(() => {
         this.loading.set(false);
-        this.applyByIdAutoSelect(this.pullRequestsDataService.pullRequests());
+        this.applyByIdAutoSelect(this.pullRequestsDataService.results());
       });
   }
 
@@ -123,7 +123,7 @@ export class GithubPrSearchPage implements OnInit {
   onCriteriaChanged() {
     const listView = this.listView();
     listView?.onFilterInputsChanged();
-    // The grid's client-side filter reflects the in-place criteria edit immediately; `pullRequestsDataService.pullRequests()`
+    // The grid's client-side filter reflects the in-place criteria edit immediately; `pullRequestsDataService.results()`
     // does not, since it still holds the last *server* search's rows until a new search is issued.
     this.applyByIdAutoSelect(listView?.getDisplayedRows() ?? []);
   }

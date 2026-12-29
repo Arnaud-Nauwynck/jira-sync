@@ -16,7 +16,7 @@
     style="width: 100%; height: 100%;"
     [rowData]="calls()"
     [columnDefs]="colDefs"
-    (gridReady)="onGridReady($event)" />
+    [getRowId]="getRowId" />
 </div>
 
 @if (selectedCall(); as data) {

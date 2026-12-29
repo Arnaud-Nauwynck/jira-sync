@@ -11,6 +11,6 @@
 
 export interface GitHubPrIdAndLastUpdateTimeDTO { 
     id?: number;
-    t?: number;
+    version?: string;
 }
 

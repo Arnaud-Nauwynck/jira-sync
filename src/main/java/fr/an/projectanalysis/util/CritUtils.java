@@ -2,6 +2,7 @@ package fr.an.projectanalysis.util;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -19,7 +20,7 @@ public class CritUtils {
 
     /** Whether the (bucketed) value is in the comma-separated excluded list; a null value is never excluded. */
     public static boolean isExcluded(String excludedCsv, String value) {
-        return value != null && parseCsvList(excludedCsv).contains(value);
+        return value != null && parseEscapedCsvList(excludedCsv).contains(value);
     }
 
     /** True when the CSV filter is blank, or at least one of the given values contains (case-insensitively) one of its comma-separated terms. */
@@ -50,6 +51,39 @@ public class CritUtils {
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .collect(Collectors.toList());
+    }
+
+    /** Escape-aware CSV parsing of the "excluded values" filters, whose values may contain commas (e.g. Jira
+     * component names): a backslash escapes the next character, so {@code \,} is a literal comma and {@code \\} a
+     * literal backslash. Unlike {@link #parseCsvList(String)}, values are exact (not trimmed).
+     * Mirrors Crit.parseEscapedCsvList on the Angular side. */
+    public static List<String> parseEscapedCsvList(String csv) {
+        if (csv == null || csv.isEmpty()) {
+            return List.of();
+        }
+        List<String> values = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        for (int i = 0; i < csv.length(); i++) {
+            char ch = csv.charAt(i);
+            if (ch == '\\' && i + 1 < csv.length()) {
+                i++;
+                current.append(csv.charAt(i));
+            } else if (ch == ',') {
+                values.add(current.toString());
+                current.setLength(0);
+            } else {
+                current.append(ch);
+            }
+        }
+        values.add(current.toString());
+        return values.stream()
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.toList());
+    }
+
+    /** Escapes one value for the escape-aware CSV format (see {@link #parseEscapedCsvList(String)}). */
+    public static String escapeCsvValue(String value) {
+        return value.replace("\\", "\\\\").replace(",", "\\,");
     }
 
     /** Full-match regex test; a blank pattern always matches, and a null value fails unless the pattern is blank. */

@@ -5,6 +5,7 @@ import fr.an.projectanalysis.jira.rest.dtos.PersonalInterrestCommentDTO;
 import fr.an.projectanalysis.jira.service.JiraAnalysisBatchService;
 import fr.an.projectanalysis.jira.service.JiraAnalysisLauncher;
 import fr.an.projectanalysis.jira.service.JiraAnalysesTextExportService;
+import fr.an.projectanalysis.jira.service.JiraIssueNotFoundException;
 import fr.an.projectanalysis.jira.service.JiraIssueService;
 import fr.an.projectanalysis.claude.rest.dto.ClaudeCodePromptResponseDTO;
 import fr.an.projectanalysis.util.AbstractRestController;
@@ -14,6 +15,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.extern.slf4j.Slf4j;
 import lombok.val;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -73,6 +75,12 @@ public class JiraIssueAnnotationRestController extends AbstractRestController {
     @DeleteMapping("/{key}")
     public void putAnnotation(@PathVariable(name="key") String key) {
         withLog(log, "DELETE", "/" + key, "", () -> delegate.removeAnnotation(key));
+    }
+
+    /** maps an unknown Jira key to a 404 response whose body names the key (only for this controller) */
+    @ExceptionHandler(JiraIssueNotFoundException.class)
+    public ResponseEntity<String> handleJiraIssueNotFound(JiraIssueNotFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).contentType(MediaType.TEXT_PLAIN).body(ex.getMessage());
     }
 
     @Operation(summary = "Launch a claude-code '/jira-analysis' prompt for the given issue")

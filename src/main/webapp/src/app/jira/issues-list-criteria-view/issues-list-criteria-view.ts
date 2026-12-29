@@ -4,20 +4,16 @@ import { FormsModule } from '@angular/forms';
 import { NgbCollapseModule } from '@ng-bootstrap/ng-bootstrap';
 import { IssuesCriteriaDTO } from '../../rest';
 import { JiraReferentialDataService } from '../service/jira-referential-data.service';
-import { TextContainsFilter } from '../issues-search-page/filters/text-contains-filter';
-import { NumberRangeFilter } from '../issues-search-page/filters/number-range-filter';
-import { DateRangeFilter } from '../issues-search-page/filters/date-range-filter';
-import { AvailabilityFilter, AvailabilityFilterComponent } from '../issues-search-page/filters/availability-filter';
-import { ExcludeDropdownFilter, ExcludeFilterOption } from '../issues-search-page/filters/exclude-dropdown-filter';
-import { ExcludeButtonGroupFilter } from '../issues-search-page/filters/exclude-buttongroup-filter';
+import { ISSUE_RESOLUTIONS, ISSUE_TYPES, NO_RESOLUTION, OTHER_RESOLUTIONS, OTHER_TYPES } from '../service/issue-constants';
+import { TextContainsFilter } from '../../shared/filters/text-contains-filter';
+import { NumberRangeFilter } from '../../shared/filters/number-range-filter';
+import { DateRangeFilter } from '../../shared/filters/date-range-filter';
+import { AvailabilityFilter, AvailabilityFilterComponent } from '../../shared/filters/availability-filter';
+import { ExcludeDropdownFilter, ExcludeFilterOption } from '../../shared/filters/exclude-dropdown-filter';
+import { ExcludeButtonGroupFilter } from '../../shared/filters/exclude-buttongroup-filter';
 import { csvToSet, setToCsv } from '../../utils/csv-set';
 import { clearCriteriaFields } from '../../utils/clear-criteria';
 import { escapeRegExp } from '../../utils/regex-escape';
-
-const OTHER_RESOLUTIONS = '(others)';
-/** Explicit filter value for issues with no resolution (must match NO_RESOLUTION in issues-list-view.ts). */
-const NO_RESOLUTION = '(none)';
-const OTHER_TYPES = '(others)';
 
 const RECENT_LIMIT = 50;
 
@@ -99,35 +95,13 @@ export class IssuesListCriteriaView implements OnInit {
   excludedPriorities = new Set<string>();
 
   // Type enum filter.
-  typeOptions = ['Bug', 'Improvement', 'New Feature', 'Story', 'Epic', 'Sub-task', 'Task', 'Umbrella', 'Question',
-    'Wish', 'Test', 'Documentation', 'IT Help', 'Brainstorming', 'Dependency upgrade', 'Request',
-    'Planned Work', 'Github Integration', 'RTC', 'Blog - New Blog Request',
-    OTHER_TYPES
-  ];
+  typeOptions = [...ISSUE_TYPES, OTHER_TYPES];
   typeFilterOptions: ExcludeFilterOption[] = this.typeOptions.map((t) => ({ label: t, value: t }));
   excludedTypes = new Set<string>();
 
   // Resolution enum filter.
   resolutionOptions: ExcludeFilterOption[] = [
-    { label: 'Done', value: 'Done' },
-    { label: 'Fixed', value: 'Fixed' },
-    { label: 'Invalid', value: 'Invalid' },
-    { label: 'Incomplete', value: 'Incomplete' },
-    { label: 'Cannot Reproduce', value: 'Cannot Reproduce' },
-    { label: 'Works for Me', value: 'Works for Me' },
-    { label: 'Not A Problem', value: 'Not A Problem' },
-    { label: "Won't Fix", value: "Won't Fix" },
-    { label: "Won't Do", value: "Won't Do" },
-    { label: "Later", value: "Later" },
-    { label: 'Duplicate', value: 'Duplicate' },
-    { label: 'Resolved', value: 'Resolved' },
-    { label: 'Not A Bug', value: 'Not A Bug' },
-    { label: 'Abandoned', value: 'Abandoned' },
-    { label: 'Auto Closed', value: 'Auto Closed' },
-    { label: 'WorkAround', value: 'WorkAround' },
-    { label: 'Workaround', value: 'Workaround' },
-    { label: 'Implemented', value: 'Implemented' },
-    { label: 'Information Provided', value: 'Information Provided' },
+    ...ISSUE_RESOLUTIONS.map((r) => ({ label: r, value: r })),
     { label: '(unresolved)', value: NO_RESOLUTION },
     { label: '(other)', value: OTHER_RESOLUTIONS },
   ];

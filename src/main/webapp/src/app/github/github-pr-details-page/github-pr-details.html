@@ -22,9 +22,14 @@
       {{ refreshing() ? 'Refreshing...' : 'Refresh' }}
     </button>
   </div>
+  @if (errorMessage()) {
+    <div class="alert alert-danger py-1 mb-2">{{ errorMessage() }}</div>
+  }
   <app-github-pr-view [pullRequest]="data" />
 } @else if (notFound()) {
   <p>Pull request not found.</p>
+} @else if (errorMessage()) {
+  <div class="alert alert-danger">Failed to load pull request: {{ errorMessage() }}</div>
 } @else {
   <p>Loading...</p>
 }

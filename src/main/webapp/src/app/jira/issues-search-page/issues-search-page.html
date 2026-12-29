@@ -4,13 +4,13 @@
                                (criteriaChanged)="onCriteriaChanged()" (searchModeChange)="onSearchModeChange($event)">
   <app-search-stats-bar
     [rangeFrom]="criteria.fromYear" [rangeTo]="criteria.toYear"
-    [availableInRange]="availableInRange()" [total]="grandTotal()" [loadedCount]="issuesDataService.issues().length"
+    [availableInRange]="availableInRange()" [total]="grandTotal()" [loadedCount]="issuesDataService.results().length"
     [(limit)]="limit" />
 </app-issues-list-criteria-view>
 
 @if (!hideList()) {
   <app-issues-list-view
-    [rowData]="issuesDataService.issues()"
+    [rowData]="issuesDataService.results()"
     [criteria]="criteria"
     (rowSelected)="selectedIssue.set($event)" />
 }

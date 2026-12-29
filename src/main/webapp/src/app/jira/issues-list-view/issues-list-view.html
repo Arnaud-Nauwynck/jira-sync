@@ -10,6 +10,7 @@
     style="width: 100%; height: 100%;"
     [rowData]="rowData"
     [columnDefs]="colDefs"
+    [getRowId]="getRowId"
     [rowSelection]="rowSelection"
     (selectionChanged)="onSelectedDisplayedRowsChanged($event)"
     (modelUpdated)="onSelectedDisplayedRowsChanged($event)"

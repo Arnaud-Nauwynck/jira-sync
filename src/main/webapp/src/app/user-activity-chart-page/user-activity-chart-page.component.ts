@@ -1,11 +1,12 @@
-import { ChangeDetectionStrategy, Component, OnInit, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, signal } from '@angular/core';
+import { LatestRequest } from '../utils/latest-request';
 import { FormsModule } from '@angular/forms';
 import { HighchartsChartComponent } from 'highcharts-angular';
 import type * as Highcharts from 'highcharts';
 import { AgGridAngular } from 'ag-grid-angular';
 import type { ICellRendererAngularComp } from 'ag-grid-angular';
 import type { CellValueChangedEvent, ColDef, ICellRendererParams, ValueGetterParams } from 'ag-grid-community';
-import { UserActivityStatsService } from '../rest';
+import { UserActivityStatsResultDTO, UserActivityStatsService } from '../rest';
 import {
   GithubUserActivityStatsDTO,
   JiraUserActivityStatsDTO,
@@ -341,22 +342,24 @@ export class UserActivityChartPage implements OnInit {
 
   readonly panels: ActivityStatsPanel<StatsWithPerMonth>[] = [this.jiraPanel, this.githubPanel, this.mailPanel];
 
-  constructor(private userActivityStatsService: UserActivityStatsService) {}
+  // Only the last search() is published: a late response to an outdated search is dropped.
+  private readonly statsRequest: LatestRequest<UserActivityStatsResultDTO>;
+
+  constructor(private userActivityStatsService: UserActivityStatsService, destroyRef: DestroyRef) {
+    this.statsRequest = new LatestRequest(destroyRef,
+      (result) => {
+        this.jiraPanel.setStats(Object.values(result.jira ?? {}));
+        this.githubPanel.setStats(Object.values(result.github ?? {}));
+        this.mailPanel.setStats(Object.values(result.mail ?? {}));
+      },
+      (err) => console.error('failed to load user activity stats', err));
+  }
 
   ngOnInit() {
     this.search();
   }
 
   search() {
-    this.userActivityStatsService.queryUserActivityStats(this.fromYear, this.toYear).subscribe({
-      next: (result) => {
-        this.jiraPanel.setStats(Object.values(result.jira ?? {}));
-        this.githubPanel.setStats(Object.values(result.github ?? {}));
-        this.mailPanel.setStats(Object.values(result.mail ?? {}));
-      },
-      error: (err) => {
-        console.error('failed to load user activity stats', err);
-      },
-    });
+    this.statsRequest.run(() => this.userActivityStatsService.queryUserActivityStats(this.fromYear, this.toYear));
   }
 }

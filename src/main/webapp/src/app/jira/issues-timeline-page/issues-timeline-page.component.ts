@@ -7,9 +7,11 @@ import { HighchartsChartComponent } from 'highcharts-angular';
 import type * as Highcharts from 'highcharts';
 import { ComponentTimelineDTO, IssuesTimelineDTO, IssuesTimelineQueryDTO, JiraIssuesService } from '../../rest';
 import { JiraReferentialDataService } from '../service/jira-referential-data.service';
-import { DateRangeFilter } from '../issues-search-page/filters/date-range-filter';
-import { ExcludeDropdownFilter, ExcludeFilterOption } from '../issues-search-page/filters/exclude-dropdown-filter';
+import { DateRangeFilter } from '../../shared/filters/date-range-filter';
+import { ExcludeDropdownFilter, ExcludeFilterOption } from '../../shared/filters/exclude-dropdown-filter';
+import { ISSUE_TYPES } from '../service/issue-constants';
 import { IssuesCreatedTimelineBuilder } from './issues-created-timeline-builder';
+import { localMonthsBefore, toLocalIsoDate } from '../../utils/local-date';
 
 const DEFAULT_PERIOD_MONTHS = 3;
 
@@ -24,10 +26,6 @@ const BUCKET_BY_OPTIONS: BucketByOption[] = [
   { value: IssuesTimelineQueryDTO.BucketByEnum.OneMonth, label: '1 month' },
   { value: IssuesTimelineQueryDTO.BucketByEnum.ThreeMonths, label: '3 months' },
 ];
-
-const ISSUE_TYPES = ['Bug', 'Improvement', 'New Feature', 'Story', 'Epic', 'Sub-task', 'Task', 'Umbrella', 'Question',
-  'Wish', 'Test', 'Documentation', 'IT Help', 'Brainstorming', 'Dependency upgrade', 'Request',
-  'Planned Work', 'Github Integration', 'RTC', 'Blog - New Blog Request'];
 
 interface IssueTypeCountRow {
   issueType: string;
@@ -63,8 +61,8 @@ export class IssuesTimelinePage {
   private readonly referentialData = inject(JiraReferentialDataService);
   private readonly projectComponents = toSignal(this.referentialData.projectComponents$, { initialValue: [] });
 
-  startDate = IssuesTimelinePage.toIsoDate(IssuesTimelinePage.monthsAgo(DEFAULT_PERIOD_MONTHS));
-  endDate = IssuesTimelinePage.toIsoDate(new Date());
+  startDate = toLocalIsoDate(localMonthsBefore(new Date(), DEFAULT_PERIOD_MONTHS));
+  endDate = toLocalIsoDate(new Date());
 
   readonly bucketByOptions = BUCKET_BY_OPTIONS;
   bucketBy: IssuesTimelineQueryDTO.BucketByEnum = IssuesTimelineQueryDTO.BucketByEnum.OneDay;
@@ -204,15 +202,5 @@ export class IssuesTimelinePage {
 
   private static bucketLabelOf(bucketBy: IssuesTimelineQueryDTO.BucketByEnum | undefined): string {
     return BUCKET_BY_OPTIONS.find((o) => o.value === bucketBy)?.label ?? '';
-  }
-
-  private static monthsAgo(months: number): Date {
-    const d = new Date();
-    d.setMonth(d.getMonth() - months);
-    return d;
-  }
-
-  private static toIsoDate(d: Date): string {
-    return d.toISOString().substring(0, 10);
   }
 }

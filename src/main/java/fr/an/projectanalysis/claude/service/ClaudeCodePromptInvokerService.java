@@ -171,26 +171,48 @@ public class ClaudeCodePromptInvokerService {
                 errorText += "\n<killed after timeout " + props.getTimeout() + ">";
             }
             if (result.timedOut() || exitCode != 0) {
-                log.error("Claude CLI process pid={} failed with exit code {}, output: \n{}\nerror output: \n{}",
-                        pid, exitCode, formatOutput(outputText, verboseOutput), errorText);
+                String errorMessage = result.timedOut() ? "timed out" : "non-zero exit code " + exitCode;
+                log.error("Claude CLI process pid={} runningBatchId={} failed with exit code {}, output: \n{}\nerror output: \n{}",
+                        pid, runningBatchId, exitCode, formatOutput(outputText, verboseOutput), errorText);
                 changeLogService.addEvent(new ClaudeCodePromptBatchFailed(endTimestamp, runningBatchId, //
-                        exitCode, outputText, errorText, startTimestamp, prompt));
+                        exitCode, outputText, errorText, errorMessage, startTimestamp, prompt));
                 return;
             }
             if (!errorText.isBlank()) {
                 log.warn("Claude CLI process pid={} wrote on error output: \n{}", pid, errorText);
             }
 
-            val parsedBatchResponseDTO = mapper.readValue(outputText, SourceClaudeCodePromptBatchResponseDTO.class);
+            ClaudeCodePromptBatchDTO batchDTO;
+            try {
+                val parsedBatchResponseDTO = mapper.readValue(outputText, SourceClaudeCodePromptBatchResponseDTO.class);
+                batchDTO = ClaudeCodePromptBatchDTOMapper.toDTO(startTime, prompt, endTime, parsedBatchResponseDTO);
+            } catch (Exception ex) {
+                String errorMessage = "output could not be parsed: " + ex.getMessage();
+                log.error("Claude CLI process pid={} runningBatchId={} exited with code 0 but {}, raw output: \n{}",
+                        pid, runningBatchId, errorMessage, outputText, ex);
+                changeLogService.addEvent(new ClaudeCodePromptBatchFailed(endTimestamp, runningBatchId, //
+                        exitCode, outputText, errorText, errorMessage, startTimestamp, prompt));
+                return;
+            }
 
-            ClaudeCodePromptBatchDTO batchDTO = ClaudeCodePromptBatchDTOMapper.toDTO(startTime, prompt, endTime, parsedBatchResponseDTO);
-            batchRepository.save(batchDTO);
+            try {
+                batchRepository.save(batchDTO);
+            } catch (Exception ex) {
+                String errorMessage = "batch could not be saved: " + ex.getMessage();
+                log.error("Claude CLI process pid={} runningBatchId={} succeeded but {}, parsed output: \n{}",
+                        pid, runningBatchId, errorMessage, formatOutput(outputText, verboseOutput), ex);
+                changeLogService.addEvent(new ClaudeCodePromptBatchFailed(endTimestamp, runningBatchId, //
+                        exitCode, outputText, errorText, errorMessage, startTimestamp, prompt));
+                return;
+            }
 
             log.info("Claude CLI process pid={} succeeded, output: {}", pid, formatOutput(outputText, verboseOutput));
             changeLogService.addEvent(new ClaudeCodePromptBatchEnd(endTimestamp, runningBatchId, batchDTO));
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             log.error("Claude CLI process pid={} runningBatchId={} failed", pid, runningBatchId, ex);
+        } catch (RuntimeException ex) {
+            log.error("Claude CLI process pid={} runningBatchId={} failed unexpectedly", pid, runningBatchId, ex);
         } finally {
             runningBatches.complete(runningBatch);
         }

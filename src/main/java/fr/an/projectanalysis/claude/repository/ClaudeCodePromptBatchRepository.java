@@ -30,6 +30,8 @@ import java.util.List;
 @Slf4j
 public class ClaudeCodePromptBatchRepository {
 
+    private static final int MAX_LOGGED_LINE_LENGTH = 200;
+
     private final ObjectMapper mapper;
 
     private final Path baseDir;
@@ -74,17 +76,38 @@ public class ClaudeCodePromptBatchRepository {
             return List.of();
         }
         List<ClaudeCodePromptBatchDTO> result = new ArrayList<>();
+        List<String> lines;
         try {
-            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
-                if (line.isBlank()) {
-                    continue;
-                }
-                result.add(mapper.readValue(line, ClaudeCodePromptBatchDTO.class));
-            }
+            lines = Files.readAllLines(file, StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new UncheckedIOException("failed to read " + file, e);
         }
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i);
+            if (line.isBlank()) {
+                continue;
+            }
+            ClaudeCodePromptBatchDTO batch = parseLineOrNull(file, i + 1, line);
+            if (batch != null) {
+                result.add(batch);
+            }
+        }
         return result;
+    }
+
+    /** Parses one ndjson line; a corrupt line is logged and skipped (returns null), never rewritten. */
+    private ClaudeCodePromptBatchDTO parseLineOrNull(Path file, int lineNumber, String line) {
+        try {
+            return mapper.readValue(line, ClaudeCodePromptBatchDTO.class);
+        } catch (RuntimeException e) {
+            log.error("skipping unreadable prompt batch line {} in {}: {} - extract: {}",
+                    lineNumber, file, e.getMessage(), truncate(line, MAX_LOGGED_LINE_LENGTH), e);
+            return null;
+        }
+    }
+
+    private static String truncate(String s, int maxLength) {
+        return (s.length() <= maxLength) ? s : s.substring(0, maxLength) + "...";
     }
 
     /** Lists the years of the partitions currently present on disk. */

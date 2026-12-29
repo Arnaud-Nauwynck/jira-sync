@@ -73,6 +73,19 @@ public class YearPartitionUtils {
         return partitionDir(baseDir, year).resolve(CHANGES_FILE);
     }
 
+    /** Whether the partition's changes log holds records not yet folded into its snapshot (i.e. not compacted). */
+    public static boolean hasPendingChanges(Path baseDir, int year) {
+        Path file = changesFile(baseDir, year);
+        if (!Files.exists(file)) {
+            return false;
+        }
+        try {
+            return Files.size(file) > 0;
+        } catch (IOException e) {
+            throw new UncheckedIOException("failed to check changes log " + file, e);
+        }
+    }
+
     /** Lists the years of the "created_year=yyyy" partitions currently present on disk. */
     public static List<Integer> findAllPartitionYears(Path baseDir) {
         if (!Files.exists(baseDir)) {
