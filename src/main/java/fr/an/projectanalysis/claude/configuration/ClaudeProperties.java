@@ -20,7 +20,7 @@ public class ClaudeProperties {
     private String promptBatchLocalDir = "claude-prompt-batches";
 
     /** The only directory where "/jira-analysis" may write files; relative to {@link #workingDir},
-     * defaulting to "jira-analysis-reports". */
+     * defaulting to "local/issue-analysis". */
     private String jiraAnalysisReportDir;
 
 }
