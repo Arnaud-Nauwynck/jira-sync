@@ -12,6 +12,17 @@ import { applyQueryParamsToCriteria, criteriaToQueryParams } from '../../utils/c
 import { httpErrorMessage } from '../../utils/http-error-message';
 
 /** Criteria fields to convert back from string to number when read from the URL query params. */
+/** Criteria fields that can be restored from the URL query params (other params are ignored). */
+const CRITERIA_KEYS = ['fromYear', 'toYear', 'usernamePattern', 'fromPullRequestNumber', 'toPullRequestNumber',
+  'pullRequestNumberPattern', 'titleContains', 'bodyContains', 'authorContains', 'labelContains', 'baseRefContains',
+  'excludedStates', 'draftAvailability', 'mergedAvailability', 'mergeableAvailability', 'mergeableStatePattern',
+  'analysisSummaryContains', 'analysisUserExtraPromptsContains', 'analysisSummaryUpdatedFrom',
+  'analysisSummaryUpdatedTo', 'analysisSummaryMinTokensK', 'analysisSummaryMaxTokensK', 'analysisAvailability',
+  'developmentWorkDescribedContains', 'developmentWorkUserExtraPromptsContains', 'developmentWorkUpdatedFrom',
+  'developmentWorkUpdatedTo', 'developmentWorkMinTokensK', 'developmentWorkMaxTokensK', 'developmentWorkAvailability',
+  'personalInterrestCommentContains', 'personalInterrestMinPriority', 'personalInterrestMaxPriority',
+  'personalInterrestAvailability'];
+
 const NUMERIC_CRITERIA_KEYS = ['fromYear', 'toYear', 'fromPullRequestNumber', 'toPullRequestNumber',
   'analysisSummaryMinTokensK', 'analysisSummaryMaxTokensK',
   'developmentWorkMinTokensK', 'developmentWorkMaxTokensK',
@@ -54,10 +65,11 @@ export class GithubPrSearchPage implements OnInit {
   readonly hideList = signal(false);
 
   // True while a server search is in-flight, to disable the "Search" button.
-  loading = false;
+  // Signals, so that the template refreshes when an HTTP callback changes them (the app runs without zone.js).
+  readonly loading = signal(false);
 
   // Error of the last failed search, displayed next to the "Search" button, or '' when the last search succeeded.
-  loadErrorMessage = '';
+  readonly loadErrorMessage = signal('');
 
   // One emission per search(): switchMap drops the previous request, so an outdated response is never published.
   private readonly searchRequests = new Subject<void>();
@@ -73,19 +85,19 @@ export class GithubPrSearchPage implements OnInit {
           // Caught on the inner query, so that a failed search does not end the stream.
           catchError((err) => {
             console.error('failed to search github pull requests', err)
-            this.loadErrorMessage = httpErrorMessage(err);
-            this.loading = false;
+            this.loadErrorMessage.set(httpErrorMessage(err));
+            this.loading.set(false);
             return EMPTY;
           }))),
         takeUntilDestroyed())
       .subscribe(() => {
-        this.loading = false;
+        this.loading.set(false);
         this.applyByIdAutoSelect(this.pullRequestsDataService.pullRequests());
       });
   }
 
   ngOnInit() {
-    const limitParam = applyQueryParamsToCriteria(this.criteria, this.route.snapshot.queryParams, NUMERIC_CRITERIA_KEYS);
+    const limitParam = applyQueryParamsToCriteria(this.criteria, this.route.snapshot.queryParams, CRITERIA_KEYS, NUMERIC_CRITERIA_KEYS);
     if (limitParam) {
       this.limit = limitParam;
     }
@@ -124,8 +136,8 @@ export class GithubPrSearchPage implements OnInit {
   }
 
   search() {
-    this.loading = true;
-    this.loadErrorMessage = '';
+    this.loading.set(true);
+    this.loadErrorMessage.set('');
     this.publishCriteriaAsQueryParams();
     this.searchRequests.next();
   }

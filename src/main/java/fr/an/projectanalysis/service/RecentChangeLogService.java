@@ -27,7 +27,17 @@ public class RecentChangeLogService {
 
     private final Deque<ChangeLogEvent> events = new ArrayDeque<>();
 
-    private final AtomicLong seqGenerator = new AtomicLong();
+    /**
+     * Seeded from the wall clock (in microseconds-scale units, see {@link #initialSeq()}) so that
+     * sequence numbers keep increasing across backend restarts; a restart therefore never hands
+     * out seq values already seen by polling clients. Stays below 2^53, so safe as a JS number.
+     */
+    private final AtomicLong seqGenerator = new AtomicLong(initialSeq());
+
+    /** Wall clock in milliseconds scaled by 1000, leaving 1000 seq values of headroom per millisecond. */
+    static long initialSeq() {
+        return System.currentTimeMillis() * 1000L;
+    }
 
     public synchronized void addEvent(ChangeLogEvent event) {
         event.assignSeq(seqGenerator.incrementAndGet());

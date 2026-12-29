@@ -8,6 +8,8 @@ import {Crit} from '../../utils/Crit';
 import { ResizableHeightDirective } from '../../utils/resizable-height.directive';
 
 export const OTHER_RESOLUTIONS = '(others)';
+/** Explicit filter value for issues with no resolution (an empty value would be lost in the CSV encoding). */
+export const NO_RESOLUTION = '(none)';
 export const OTHER_TYPES = '(others)';
 export const PULL_REQUEST_AVAILABLE_LABEL = 'pull-request-available';
 
@@ -17,7 +19,7 @@ export const KNOWN_TYPES = new Set(['Bug', 'Improvement', 'New Feature', 'Story'
 
 export const KNOWN_RESOLUTIONS = new Set(['Done', 'Fixed', 'Invalid', 'Incomplete', 'Cannot Reproduce', 'Works for Me', 'Not A Problem',
   "Won't Fix", "Won't Do", 'Later', 'Duplicate', 'Resolved', 'Not A Bug', 'Abandoned', 'Auto Closed',
-  'WorkAround', 'Workaround', 'Implemented', 'Information Provided', '']);
+  'WorkAround', 'Workaround', 'Implemented', 'Information Provided', NO_RESOLUTION]);
 
 /** The ag-grid list of issues: column definitions, and the client-side filtering logic driven by the
  * {@link IssuesCriteriaDTO} criteria (owned by the sibling IssuesListCriteriaView). */

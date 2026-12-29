@@ -97,11 +97,13 @@ export class TimelineIssueView {
 
   private formatFieldChange(item: IssueHistoryItemDTO): string {
     const field = item.field ?? 'field';
-    if (item.fromString && item.toString) {
-      return `${field}: ${item.fromString} → ${item.toString}`;
+    // Absent JSON keys (NON_NULL) must not fall back to Object.prototype.toString
+    const to = Object.prototype.hasOwnProperty.call(item, 'toString') ? item.toString : undefined;
+    if (item.fromString && to) {
+      return `${field}: ${item.fromString} → ${to}`;
     }
-    if (item.toString) {
-      return `${field} set to ${item.toString}`;
+    if (to) {
+      return `${field} set to ${to}`;
     }
     if (item.fromString) {
       return `${field} cleared (was ${item.fromString})`;

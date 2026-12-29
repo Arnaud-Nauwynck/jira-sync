@@ -1,10 +1,10 @@
 import { Component, OnDestroy, OnInit, signal } from '@angular/core';
 import { AgGridAngular } from 'ag-grid-angular';
 import type { CellClickedEvent, ColDef, GridApi, GridReadyEvent } from 'ag-grid-community';
-import { Subscription, timer } from 'rxjs';
-import { switchMap } from 'rxjs/operators';
+import { EMPTY, Subscription, catchError, exhaustMap, tap, timer } from 'rxjs';
 import { ClaudeCodeService } from '../../rest/api/claudeCode.service';
 import { ResizableHeightDirective } from '../../utils/resizable-height.directive';
+import { httpErrorMessage } from '../../utils/http-error-message';
 import {ClaudeCodePromptRunningBatchDTO} from '../../rest';
 
 const POLL_INTERVAL_MS = 2000;
@@ -21,6 +21,9 @@ export class ClaudeCodeRunningBatchesPage implements OnInit, OnDestroy {
   readonly calls = signal<ClaudeCodePromptRunningBatchDTO[]>([]);
 
   readonly suspended = signal(false);
+
+  // Message of the last failed poll, or undefined once a poll succeeds again.
+  readonly pollError = signal<string | undefined>(undefined);
 
   // The call currently shown in the master-detail panel below the grid, or undefined when closed.
   readonly selectedCall = signal<ClaudeCodePromptRunningBatchDTO | undefined>(undefined);
@@ -75,18 +78,29 @@ export class ClaudeCodeRunningBatchesPage implements OnInit, OnDestroy {
       return;
     }
     this.suspended.set(false);
+    this.pollError.set(undefined);
+    // errors are caught inside the inner request, so a failed poll does not terminate the timer;
+    // exhaustMap (not switchMap) lets a slow response complete instead of being cancelled by the next tick
     this.pollSubscription = timer(0, POLL_INTERVAL_MS)
-      .pipe(switchMap(() => this.claudeCodeService.getCurrentRunningBatches()))
-      .subscribe({
-        next: (calls) => this.calls.set(calls),
-        error: (err) => console.error('failed to poll claude-code current calls', err),
-      });
+      .pipe(exhaustMap(() => this.claudeCodeService.getCurrentRunningBatches().pipe(
+        tap((calls) => {
+          this.calls.set(calls);
+          this.pollError.set(undefined);
+        }),
+        catchError((err) => {
+          console.error('failed to poll claude-code current calls', err);
+          this.pollError.set(httpErrorMessage(err));
+          return EMPTY;
+        }),
+      )))
+      .subscribe();
   }
 
   suspend() {
     this.pollSubscription?.unsubscribe();
     this.pollSubscription = undefined;
     this.suspended.set(true);
+    this.pollError.set(undefined);
   }
 
   closeDetail() {

@@ -27,10 +27,12 @@ public class JiraIssueCriteria implements Predicate<JiraIssueDTO> {
             "Planned Work", "Github Integration", "RTC", "Blog - New Blog Request");
 
     private static final String OTHER_RESOLUTIONS = "(others)";
+    /** Explicit filter value for issues with no resolution (must match NO_RESOLUTION in the Angular issues-list-view.ts). */
+    private static final String NO_RESOLUTION = "(none)";
     private static final Set<String> KNOWN_RESOLUTIONS = Set.of(
             "Done", "Fixed", "Invalid", "Incomplete", "Cannot Reproduce", "Works for Me", "Not A Problem",
             "Won't Fix", "Won't Do", "Later", "Duplicate", "Resolved", "Not A Bug", "Abandoned", "Auto Closed",
-            "WorkAround", "Workaround", "Implemented", "Information Provided", "");
+            "WorkAround", "Workaround", "Implemented", "Information Provided", NO_RESOLUTION);
 
     /** Default "created_year" partition range, when the criteria does not restrict it. */
     private static final int DEFAULT_FROM_YEAR = 2020;
@@ -166,7 +168,7 @@ public class JiraIssueCriteria implements Predicate<JiraIssueDTO> {
         if (CritUtils.isExcluded(c.excludedTypes, bucketedValue(fields != null ? fields.issuetype : null, KNOWN_TYPES, OTHER_TYPES))) {
             return false;
         }
-        if (CritUtils.isExcluded(c.excludedResolutions, bucketedValue(fields != null ? fields.resolution : null, KNOWN_RESOLUTIONS, OTHER_RESOLUTIONS))) {
+        if (CritUtils.isExcluded(c.excludedResolutions, resolutionBucketedValue(fields != null ? fields.resolution : null))) {
             return false;
         }
         if (CritUtils.isExcluded(c.excludedStatuses, fields != null ? fields.status : null)) {
@@ -207,10 +209,18 @@ public class JiraIssueCriteria implements Predicate<JiraIssueDTO> {
         return false;
     }
 
-    /** Maps a value to itself if it is a known enum option, or to the "others" bucket otherwise (mirrors the Angular type/resolution filters). */
+    /** Maps a value to itself if it is a known enum option, or to the "others" bucket otherwise (mirrors the Angular type filter). */
     private static String bucketedValue(String value, Set<String> knownValues, String otherBucket) {
         String v = value != null ? value : "";
         return knownValues.contains(v) ? v : otherBucket;
+    }
+
+    /** Maps a missing/blank resolution to the "(none)" bucket, otherwise as {@link #bucketedValue} (mirrors the Angular resolution filter). */
+    private static String resolutionBucketedValue(String resolution) {
+        if (resolution == null || resolution.isEmpty()) {
+            return NO_RESOLUTION;
+        }
+        return bucketedValue(resolution, KNOWN_RESOLUTIONS, OTHER_RESOLUTIONS);
     }
 
 }

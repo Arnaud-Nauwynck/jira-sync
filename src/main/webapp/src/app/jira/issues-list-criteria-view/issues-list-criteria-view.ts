@@ -15,6 +15,8 @@ import { clearCriteriaFields } from '../../utils/clear-criteria';
 import { escapeRegExp } from '../../utils/regex-escape';
 
 const OTHER_RESOLUTIONS = '(others)';
+/** Explicit filter value for issues with no resolution (must match NO_RESOLUTION in issues-list-view.ts). */
+const NO_RESOLUTION = '(none)';
 const OTHER_TYPES = '(others)';
 
 const RECENT_LIMIT = 50;
@@ -126,7 +128,7 @@ export class IssuesListCriteriaView implements OnInit {
     { label: 'Workaround', value: 'Workaround' },
     { label: 'Implemented', value: 'Implemented' },
     { label: 'Information Provided', value: 'Information Provided' },
-    { label: '_', value: '' },
+    { label: '(unresolved)', value: NO_RESOLUTION },
     { label: '(other)', value: OTHER_RESOLUTIONS },
   ];
   excludedResolutions = new Set<string>();

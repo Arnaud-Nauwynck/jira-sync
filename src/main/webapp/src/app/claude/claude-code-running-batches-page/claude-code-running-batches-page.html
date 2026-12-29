@@ -2,8 +2,8 @@
   <h4 class="mb-0">Claude Code - Running Batches</h4>
   <div class="d-flex align-items-center gap-2">
     <span class="text-muted small">{{ calls().length }} running</span>
-    <span class="badge" [class.text-bg-success]="!suspended()" [class.text-bg-secondary]="suspended()">
-      {{ suspended() ? 'Suspended' : 'Live' }}
+    <span class="badge" [class.text-bg-success]="!suspended() && !pollError()" [class.text-bg-danger]="!suspended() && !!pollError()" [class.text-bg-secondary]="suspended()" [title]="pollError() ?? ''">
+      {{ suspended() ? 'Suspended' : (pollError() ? 'Disconnected' : 'Live') }}
     </span>
     <button class="btn btn-sm btn-outline-primary" type="button" (click)="toggleSuspend()">
       {{ suspended() ? 'Resume' : 'Suspend' }}

@@ -3,6 +3,7 @@ import {Crit, Restrictiveness} from '../../utils/Crit';
 import {
   KNOWN_RESOLUTIONS,
   KNOWN_TYPES,
+  NO_RESOLUTION,
   OTHER_RESOLUTIONS, OTHER_TYPES,
   PULL_REQUEST_AVAILABLE_LABEL
 } from '../issues-list-view/issues-list-view';
@@ -160,9 +161,12 @@ export class IssueCriteria {
     return KNOWN_TYPES.has(value) ? value : OTHER_TYPES;
   }
 
-  /** Maps a resolution value to itself if it is a known enum option, or to the "(others)" bucket otherwise. */
+  /** Maps a missing/empty resolution to the "(none)" bucket, a known enum option to itself, or any other value to the "(others)" bucket. */
   private static resolutionFilterKey(resolution: string | undefined): string {
     const value = resolution ?? '';
+    if (value === '') {
+      return NO_RESOLUTION;
+    }
     return KNOWN_RESOLUTIONS.has(value) ? value : OTHER_RESOLUTIONS;
   }
 

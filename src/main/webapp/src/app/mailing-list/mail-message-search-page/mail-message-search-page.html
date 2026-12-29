@@ -1,6 +1,6 @@
 <H4>Mailing List Messages</H4>
 
-<app-mail-message-criteria-view [criteria]="criteria" [loading]="loading" [loadErrorMessage]="loadErrorMessage" [(limit)]="limit" (search)="search()" (criteriaChanged)="onCriteriaChanged()" (searchModeChange)="onSearchModeChange($event)">
+<app-mail-message-criteria-view [criteria]="criteria" [loading]="loading()" [loadErrorMessage]="loadErrorMessage()" [(limit)]="limit" (search)="search()" (criteriaChanged)="onCriteriaChanged()" (searchModeChange)="onSearchModeChange($event)">
   <app-search-stats-bar
     [rangeFrom]="criteria.fromMonth || '…'" [rangeTo]="criteria.toMonth || '…'"
     [availableInRange]="availableInRange()" [total]="grandTotal()" [loadedCount]="messagesDataService.messages().length"

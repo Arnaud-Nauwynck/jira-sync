@@ -1,7 +1,15 @@
 import {Component, computed, inject, signal} from '@angular/core';
-import {JiraIssuesService} from '../../rest';
+import {IssuesCountsDTO, JiraIssuesService} from '../../rest';
 import {NgTemplateOutlet} from '@angular/common';
 import {toSignal} from '@angular/core/rxjs-interop';
+import {catchError, map, of, startWith} from 'rxjs';
+
+/** loading / result / error state of the counts request, so that a failed request does not break the page */
+interface CountsState {
+  loading: boolean;
+  counts?: IssuesCountsDTO;
+  errorMessage: string;
+}
 
 /** Dimensions of the server-side counts, in the same order as the server key array */
 export type CountDimension = 'type' | 'status' | 'priority' | 'resolution' | 'component';
@@ -100,7 +108,20 @@ export class IssuesBoardPage {
   readonly dimensions = COUNT_DIMENSIONS;
 
   private readonly jiraIssuesService = inject(JiraIssuesService);
-  private readonly issuesCounts = toSignal(this.jiraIssuesService.queryIssuesCounts());
+  private readonly countsState = toSignal(
+    this.jiraIssuesService.queryIssuesCounts().pipe(
+      map((counts): CountsState => ({loading: false, counts, errorMessage: ''})),
+      catchError((err) => {
+        console.error('failed to load issues counts', err);
+        return of<CountsState>({loading: false, errorMessage: 'Failed to load issues counts'});
+      }),
+      startWith<CountsState>({loading: true, errorMessage: ''}),
+    ),
+    {initialValue: {loading: true, errorMessage: ''} as CountsState});
+
+  readonly loading = computed(() => this.countsState().loading);
+  readonly errorMessage = computed(() => this.countsState().errorMessage);
+  private readonly issuesCounts = computed(() => this.countsState().counts);
 
   readonly total = computed(() => this.issuesCounts()?.total ?? 0);
   readonly totalLive = computed(() => this.issuesCounts()?.totalLive ?? 0);

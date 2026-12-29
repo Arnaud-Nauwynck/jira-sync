@@ -16,6 +16,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -45,6 +46,13 @@ public class JiraSyncRunner {
     private static final DateTimeFormatter JQL_DATE_FMT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
 
+    /**
+     * JQL dates carry no zone (Jira uses the user's or server's zone), so the bound may be read
+     * in a zone up to +/-14h away from the JVM's. 26h covers any such difference: the bound is
+     * moved back, and issues fetched again are harmless (save() keeps their annotations).
+     */
+    private static final Duration JQL_SAFETY_MARGIN = Duration.ofHours(26);
+
     private final Path jiraStateFile;
 
     private long syncDelayMs;
@@ -67,7 +75,7 @@ public class JiraSyncRunner {
 
         String jql = "project=" + props.getProject();
         if (since != null) {
-            jql += " AND updated >= \"" + JQL_DATE_FMT.format(since) + "\"";
+            jql += " AND updated >= \"" + JQL_DATE_FMT.format(since.minus(JQL_SAFETY_MARGIN)) + "\"";
             log.info("incremental sync: fetching issues updated since {}", since);
         } else {
             log.info("full sync: fetching all issues");

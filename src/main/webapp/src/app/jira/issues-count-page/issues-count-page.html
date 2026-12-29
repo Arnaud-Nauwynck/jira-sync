@@ -79,6 +79,12 @@
     }
   </div>
 
+  @if (errorMessage()) {
+    <div class="alert alert-danger">{{ errorMessage() }}</div>
+  } @else if (loading()) {
+    <div class="text-muted">Loading issues counts...</div>
+  } @else {
+
   @if (isSelected('component') && componentView() === 'cards') {
     <div class="row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3">
       @for (group of componentGroups(); track group.component) {
@@ -300,4 +306,5 @@
       </table>
     }
   </ng-template>
+  }
 </div>
