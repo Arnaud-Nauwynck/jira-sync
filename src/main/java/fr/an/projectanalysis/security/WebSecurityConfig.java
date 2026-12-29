@@ -1,5 +1,6 @@
 package fr.an.projectanalysis.security;
 
+import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.Customizer;
@@ -22,6 +23,8 @@ public class WebSecurityConfig {
         RequestMatcher mcp = PathPatternRequestMatcher.withDefaults().matcher("/mcp");
         return http
                 .authorizeHttpRequests(requests -> requests
+                        // internal forward to /error: refusing it would turn a 403 into a 401
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         .requestMatchers(loopback).permitAll()
                         .anyRequest().authenticated())
                 .httpBasic(Customizer.withDefaults())
